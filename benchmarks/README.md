@@ -1,19 +1,40 @@
-# Local benchmark record
+# Benchmarks • Forge AI 0.2.0
 
-Run `python benchmarks/compare.py` from an installed source checkout with all extras. It uses a temporary state directory. Leave FORGE_TOKEN unset in this benchmark process. The [raw measurements](windows-py311.json) contain every timed sample, versions, hardware, dataset digest, model revision and scores.
+Run `python benchmarks/compare.py` with the installed ml, api and dev extras. Use a benchmark process with FORGE_TOKEN unset. The driver creates temporary model and database files. [Final measurements](v0.2.0-windows-py311.json) contain the samples, model revisions, input digests, versions and machine characteristics. [Before optimization](v0.2.0-before-windows-py311.json) and the [0.1.0 report](v0.1.0.md) retain the earlier measurements.
 
-## Windows • Python 3.11.9 • 2026-12-19
+## Results on Windows, CPython 3.11.9
 
-| Warm operation | Native median | Forge median | Measurement |
-|---|---:|---:|---|
-| Read, train, evaluate, encode | 23.72 ms | 32.27 ms | 12 paired runs, Forge also verifies and saves the revision |
-| One in-memory classification | 2.76 µs | 2.74 µs | 12 paired batches of 1,000 predictions |
-| One POST /predict | 1.266 ms | 1.324 ms | 60 paired in-process requests with JSON decoding |
+All figures below are warm medians on one machine. Each pair gives **native / Forge**. Inference is in microseconds. Training and HTTP are in milliseconds.
 
-The native training path finished about 8.55 ms sooner. Forge also constructs and validates a graph, resolves dependencies, checks the existing model revision, and durably writes the current pointer. This difference combines those costs. The experiment cannot attribute it solely to dispatch. Small prediction differences are within the scale of ordinary run-to-run variation.
+| Synthetic workload | Train, ms | In-memory predict, µs | POST /predict, ms |
+|---|---:|---:|---:|
+| Original classification | 18.61 / 27.62 | 2.31 / 2.43 | 1.277 / 1.287 |
+| Mixed classification | 21.63 / 31.71 | 3.42 / 3.52 | 1.299 / 1.190 |
+| Numeric regression | 17.09 / 26.02 | 1.77 / 1.88 | 1.280 / 1.279 |
+| Mixed regression | 20.49 / 29.22 | 3.70 / 3.33 | 1.308 / 1.338 |
 
-The native side directly calls the same scikit-learn recipe, Python scoring function and FastAPI factory as the exports. The Forge side uses the public builders. Both paths received one warm-up and alternated order. The timer is perf_counter. The single combined benchmark process reached a peak Windows working set of approximately 209 MiB. This includes imported dependencies and both paths. No claim about isolated framework memory follows.
+The native training recipe completed faster in every case. Forge also resolves dependencies, validates its graph and saves a verified local revision. The medians include that additional work. The application and direct FastAPI paths both use the same server module. Small timing differences do not demonstrate an inference or server speed advantage.
 
-The fixture includes 96 synthetic rows, 72 used for training and 24 held out. Both paths agreed on the metrics and the timed example's predicted class. The benchmark used one numerical fitting thread, no GPU and no paid services. TestClient includes ASGI dispatch and client overhead. No socket transport is timed. Separate integration tests use real loopback HTTP.
+| Workload | Train / holdout | Held-out result | Trainer export, ms | Server export, ms |
+|---|---:|---|---:|---:|
+| Original classification | 72 / 24 | Accuracy 0.9167, macro F1 0.9167 | 6.15 | 9.20 |
+| Mixed classification | 120 / 40 | Accuracy 0.8750, macro F1 0.8743 | 6.25 | 9.92 |
+| Numeric regression | 120 / 40 | MAE 11,773.97, RMSE 14,230.84, R² 0.9616 | 6.23 | 9.41 |
+| Mixed regression | 120 / 40 | MAE 3,267.38, RMSE 5,613.35, R² 0.9940 | 6.05 | 9.86 |
 
-This run measures a tiny warm workload on one machine. Installation time, cold start, multi-user throughput, large data, external competitors, developer effort, long-run reliability and 8 GB machines remain unmeasured. For the public examples, training uses five nonblank Python statements, CRUD uses four, and project prediction uses six. These counts exclude installation and data preparation.
+These artificial data illustrate the workflows. The regression fixtures share a generated price formula. The mixed variant adds relevant attributes while omitting some numeric and categorical values. The two scores cannot isolate the effect of imputation. The classifications come from different data generators. Neither benchmark measures real-world predictive performance.
+
+A create, read, replace and delete cycle against local SQLite took 36.07 ms native and 36.29 ms through Forge. The combined process peak working set was 182.8 MiB across all tests in this benchmark. That peak includes dependencies and both implementations.
+
+## Measurement procedure
+
+- One initial fit and prediction per path, then alternating native and Forge first. Each training figure uses 12 pairs. Each prediction figure uses 12 pairs of 1,000 calls. HTTP figures use 60 paired requests via TestClient, including JSON handling. The driver checks native pipeline predictions and score agreement before timing.
+- The native training path calls the same scikit-learn recipe as the generated trainer. The native prediction path calls the standalone Python scoring function. The SDK path uses ML and API. Each export measurement uses six fresh directories after one warm-up. The CRUD measurement uses 24 pairs of four requests on independent databases after warm-up.
+- The timer is perf_counter. Seed 42, holdout fraction 0.25, one numerical fitting thread, no paid service or GPU. The system reported an Intel family 6 model 154 processor with 12 logical CPUs and 16,802,701,312 bytes of RAM. See JSON for additional details.
+- HTTP timing excludes socket transport. A separate loopback test covers a real server and restart. Cold installation, concurrency, general production latency and workloads near the memory limits remain unmeasured.
+
+## Optimization experiment
+
+An initial run used the input byte limit as the file read size and transformed the training matrix twice. For the mixed regression fixture, the median CSV stage took 9.44 ms. A focused read test indicated that requesting a 32 MiB buffer was costly even for a tiny CSV. The revised reader checks file size, bounds allocation and rejects size changes. The model reader uses the same approach. The preprocessor now returns its fitted matrix directly.
+
+In the repeated benchmark, mixed regression CSV loading took 0.80 ms and the complete Forge training path fell from 42.05 to 29.22 ms. All four model digests stayed identical across runs. These are paired implementation changes in separate runs, so the total time difference cannot be attributed to any single change.

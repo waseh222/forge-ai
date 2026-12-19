@@ -1,4 +1,5 @@
 """Native FastAPI and SQLite service, shared with standalone exports."""
+import math
 import os
 import secrets
 import sqlite3
@@ -25,7 +26,7 @@ class Stored(Record):
 
 class Sample(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    features: dict[str, StrictInt | StrictFloat] = Field(min_length=1, max_length=256)
+    features: dict[str, StrictInt | StrictFloat | str | None] = Field(min_length=1, max_length=256)
 
 
 ItemId = Annotated[int, PathParam(ge=1, le=2**63 - 1)]
@@ -90,7 +91,7 @@ def build_service(title, resources, database, model=None, predict=None):
     if token is not None and (len(token) < 24 or not token.isascii() or not token.isprintable()
                               or any(c.isspace() for c in token)):
         raise ValueError("Set FORGE_TOKEN to at least 24 visible ASCII characters without spaces.")
-    app = FastAPI(title=title, version="0.1.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title=title, version="0.2.0", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.exception_handler(RequestValidationError)
@@ -132,10 +133,12 @@ def build_service(title, resources, database, model=None, predict=None):
     if model is not None:
         @app.get("/schema")
         def schema():
-            return {"features": model["features"], "classes": model["classes"]}
+            return {"features": model["features"], "classes": model["classes"],
+                    "task": model.get("task", "classification"), "nullable": "fill" in model,
+                    "categorical": [k for k in model["features"] if k in model.get("categories", {})]}
 
         @app.post("/predict")
-        def classify(item: Sample) -> dict[str, str]:
+        def infer(item: Sample) -> dict[str, str | float]:
             try:
                 return {"prediction": predict(model, item.features)}
             except ValueError as exc:
@@ -180,9 +183,13 @@ def smoke(app, resources, model):
             expect(client.delete(item), 204)
             expect(client.get(item), 404)
         if model:
-            fields = dict(zip(model["features"], model["mean"]))
+            fields = model.get("fill") or dict(zip(model["features"], model["mean"]))
             result = expect(client.post("/predict", json={"features": fields}), 200)
-            if result.json()["prediction"] not in model["classes"]:
+            value = result.json()["prediction"]
+            if model.get("task") == "regression":
+                if type(value) is not float or not math.isfinite(value):
+                    raise RuntimeError("Invalid regression prediction.")
+            elif value not in model["classes"]:
                 raise RuntimeError("Invalid prediction class.")
             expect(client.post("/predict", json={"features": {}}), 422)
     return checks

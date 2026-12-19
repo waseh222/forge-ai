@@ -16,9 +16,12 @@ def parse(argv):
     cli.add_argument("--root", type=Path, default=Path(".forge"), help="Local state directory")
     sub = cli.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="Check installed adapter dependencies")
-    train = sub.add_parser("train", help="Train, score and save a local classifier")
+    train = sub.add_parser("train", help="Train, score and save a local model")
     train.add_argument("csv", type=Path)
     train.add_argument("--target", required=True)
+    train.add_argument("--task", choices=["classification", "regression"], default="classification")
+    train.add_argument("--categorical", action="append", default=[], metavar="COLUMN",
+                       help="Force a feature to be read as text. Repeat for multiple columns.")
     train.add_argument("--name", default="trained_model")
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--export", type=Path, help="Write standalone scikit-learn source")
@@ -46,14 +49,16 @@ def main(argv=None) -> int:
             print(json.dumps(result, indent=2))
             return int(any(result.values()))
         if a.command == "train":
-            model = ML(a.csv, a.target, settings=settings, name=a.name).train()
-            result = dict(metrics=model.evaluate(), revision=model.revision, trace=model.runtime.trace)
+            model = ML(a.csv, a.target, settings=settings, name=a.name, task=a.task,
+                       categorical=a.categorical).train()
+            result = dict(task=model.task, metrics=model.evaluate(), revision=model.revision, trace=model.runtime.trace)
             if a.export:
                 result["export"] = str(model.export_code(directory=a.export))
         elif a.command == "inspect":
             doc, revision = load(settings.root, a.model, a.revision)
             result = {k: doc[k] for k in ("features", "classes", "metrics", "dataset_sha256", "sklearn")}
-            result["revision"] = revision
+            result.update(revision=revision, task=doc.get("task", "classification"),
+                          categorical=list(doc.get("categories", {})), nullable="fill" in doc)
         else:
             app = API(a.name, settings=settings)
             for resource in a.crud:

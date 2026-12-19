@@ -1,5 +1,17 @@
 # Engineering notes
 
+## Version 0.2.0 · Tabular extension
+
+**ADR 005 · Explicit task and train-only feature handling.** Classification remains the default to preserve string class predictions, including integer-coded labels. Regression requires an explicit task. A heuristic based on the number of unique targets would be ambiguous for small datasets. The graph still has five training steps. The table carries the task and requested categorical columns. The version 2 adapters accept the new linear snapshot.
+
+The [scikit-learn mixed-type example](https://scikit-learn.org/stable/auto_examples/compose/plot_column_transformer_mixed_types.html) motivates separate numeric and categorical branches in a ColumnTransformer. A thin transformer retains list inputs, records column order and learns the schema after splitting. Numeric columns use [median imputation](https://scikit-learn.org/stable/modules/generated/sklearn.impute.SimpleImputer.html) and scaling. Categories use the most frequent observed training value and [one-hot encoding](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.OneHotEncoder.html) with unknown levels ignored. Dense arrays keep the data-only export straightforward. Limits on width and cells bound expansion. High-cardinality text requires a different strategy.
+
+**ADR 006 · Regression and inference.** A [ridge estimator](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.Ridge.html) with alpha 1 and the LSQR solver supports a linear predictor even with correlated or redundant one-hot columns. This is a fixed baseline. No hyperparameter search is performed. The service returns the linear score as a number. A constant holdout makes [R²](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.r2_score.html) undefined, so the report uses JSON null. The original classifier continues to return a string.
+
+**ADR 007 · Data-only snapshot compatibility.** The v2 JSON document records task, explicit categorical overrides, learned fills, levels, means, scales, coefficients, intercepts and evaluation. It orders transformed columns as numeric values followed by categorical blocks in original feature order, regardless of serialized key order. The loader checks these dimensions against model weights. Version 1 classifiers retain the original numeric-only inference contract. The legacy fixture is the byte-identical synthetic snapshot from the prior local demo. The service export can copy it without conversion.
+
+NumPy 2.4.6 is now an explicit ML dependency. Its installed metadata declares BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0. It was already present through scikit-learn. The serving path still requires no numerical training stack. See [benchmarks](../benchmarks/README.md) and [acceptance tests](release.md).
+
 ## Scope and research ledger • 2026-12-19
 
 The question for this milestone was whether a single small Python interface could take a local numeric CSV through holdout evaluation, make the same model available to a separate service process, and leave developers with runnable native source.

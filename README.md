@@ -1,8 +1,8 @@
-# Forge AI ∞ • 0.1.0
+# Forge AI ∞ • 0.2.0
 
-Train a local CSV classifier, build a SQLite API, or mount the saved classifier and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
+Train a local CSV classifier or regressor, build a SQLite API, or mount the saved model and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
 
-This first local release implements the three workflows in section 98. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
+Version 0.2.0 extends the original three workflows with mixed tabular data, missing features and regression. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
 
 ## First run
 
@@ -19,7 +19,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -m forgeai serve --name ProjectManager --crud projects --model trained_model
 ```
 
-The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.1.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
+The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.2.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
 
 With the service running, open another PowerShell window.
 
@@ -34,7 +34,48 @@ Invoke-RestMethod "$base/predict" -Method Post -ContentType application/json -Bo
 
 Stop with Ctrl+C. Restart the same service from the same directory to retrieve saved projects. Use `/openapi.json` for the complete route contract. No browser assets are fetched.
 
-## Three Python workflows
+## Regression and mixed inputs
+
+Classification remains the default. Set `task="regression"` for a continuous target. Choose a model name to keep a separate current revision for each application.
+
+```python
+from forgeai import ML
+
+housing = ML("examples/housing.csv", target="price",
+             task="regression", name="housing").train()
+print(housing.evaluate())
+print(housing.predict({"area": 115, "zone": "North", "age": None, "style": "loft"}))
+```
+
+The same model works through the CLI and local HTTP API.
+
+```powershell
+& $py -m forgeai train examples/housing.csv --target price --task regression --name housing
+& $py -m forgeai inspect --model housing
+& $py -m forgeai test --model housing --crud projects
+& $py -m forgeai serve --model housing --port 8001
+```
+
+In another terminal run
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:8001/schema"
+Invoke-RestMethod "http://127.0.0.1:8001/predict" -Method Post -ContentType application/json -Body '{"features":{"area":115,"zone":"North","age":null,"style":"loft"}}'
+```
+
+The regression response contains a numeric `prediction`. Evaluation returns MAE and RMSE in target units plus R². A constant test target makes R² undefined, reported as `None` or JSON `null`. A constant training target stops the fit. The synthetic prices are arbitrary units.
+
+### Feature rules
+
+- Training infers numeric and text columns from training rows. Force numeric codes such as `"001"` to remain text with `categorical=["postal_code"]` or repeat `--categorical COLUMN` on the CLI. Explicitly declare columns mixing numeric and text codes. Whitespace around CSV values is trimmed.
+- Empty CSV fields and the case-insensitive markers `?`, `NA`, `N/A`, `NaN`, `null` indicate missing values. These tokens are reserved. Missing targets and features entirely absent from training fail with an error.
+- A training median fills each missing number before scaling. A training mode fills each missing category before one-hot encoding. Unknown categories set all indicators for that field to zero.
+- Always supply every feature name. Use Python `None` or JSON `null` for missing feature values. Use strings for categories and finite numbers for numeric values. GET /schema reports the task, feature names, category columns, null support and class labels. The native pipeline takes rows in CSV feature order with missing entries represented by `None`.
+- New training writes `forge-linear-v2` snapshots. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
+
+See [mixed classification](examples/mixed.py) and [regression with a project API](examples/regression.py).
+
+## Original three Python workflows
 
 Run these snippets from the repository root in the same environment. The individual scripts in [examples](examples/) instead use that directory as their working directory. Run one server at a time on port 8000.
 
@@ -111,7 +152,7 @@ Training measures holdout scores, saves a revision under `.forge/models/<name>/<
 
 ## Limits and evidence
 
-- CSV inputs must be UTF-8 with distinct, printable headers. Use 1–256 finite numeric features and 2–64 classes with at least two distinct feature vectors per class. Labels are strings. Fill missing values before use. Limits include 100,000 rows, 2 million numeric cells and at most 32 MiB of input.
-- Per-class holdout counts are rounded and bounded so each side has at least one distinct vector. Identical feature rows remain together. Conflicting labels for identical vectors and direct numeric target copies fail validation. Review group, temporal and semantic leakage yourself.
-- Only standardized logistic classification is implemented. No regression, automatic categorical encoding, cloud deployment, arbitrary code generation, general-purpose AI, Studio or distributed jobs ship here.
+- Use UTF-8 CSV with distinct printable headers and 1–256 features. The reader accepts up to 100,000 rows, 2 million input cells and at most 32 MiB. Each categorical column supports up to 256 training values. Dense output is bounded to 2,048 columns and 4 million cells per batch.
+- Classification uses logistic regression with 2–64 string classes and at least two distinct feature vectors per class. Each side of the split has at least one group per class. Regression uses ridge with at least four distinct vectors and at least two groups on each side. Identical vectors stay together, including repeated regression observations. Conflicting class labels and direct target copies fail validation.
+- The random split does not protect against repeated entities or temporal leakage. Assess whether it suits your data. The current release does not include cloud deployment, distributed jobs, automatic model search or Studio.
 - [Architecture, adapter extension and research](docs/engineering.md) · [Example IR](examples/workflows.json) · [Measured results](benchmarks/README.md) · [Release checks and backlog](docs/release.md) · [Security](SECURITY.md) · [Release history](CHANGELOG.md)

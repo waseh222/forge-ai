@@ -14,7 +14,7 @@
             "csv.read"
           ]
         },
-        "adapter_version": "1"
+        "adapter_version": "2"
       },
       {
         "id": "fit",
@@ -30,7 +30,7 @@
           "output": "fitted",
           "permissions": []
         },
-        "adapter_version": "1"
+        "adapter_version": "2"
       },
       {
         "id": "metrics",
@@ -46,7 +46,7 @@
           "output": "metrics",
           "permissions": []
         },
-        "adapter_version": "1"
+        "adapter_version": "2"
       },
       {
         "id": "model",
@@ -66,7 +66,7 @@
           "output": "linear",
           "permissions": []
         },
-        "adapter_version": "1"
+        "adapter_version": "2"
       },
       {
         "id": "revision",
@@ -84,7 +84,7 @@
             "model.write"
           ]
         },
-        "adapter_version": "1"
+        "adapter_version": "2"
       }
     ]
   },
@@ -103,7 +103,7 @@
             "model.read"
           ]
         },
-        "adapter_version": "1"
+        "adapter_version": "2"
       },
       {
         "id": "app",
@@ -121,7 +121,7 @@
             "sqlite.write"
           ]
         },
-        "adapter_version": "1"
+        "adapter_version": "2"
       }
     ]
   }

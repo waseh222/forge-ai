@@ -24,19 +24,21 @@ def _emit(directory, adapter, sources, config, files):
 
 
 def export_training(directory, target, settings, model):
-    config = dict(target=target, seed=model["seed"], test_size=model["test_size"],
+    config = dict(target=target, task=model["task"], categorical=model["declared_categories"],
+                  seed=model["seed"], test_size=model["test_size"],
                   byte_limit=settings.csv_limit, max_workers=settings.max_workers,
                   expected_metrics=model["metrics"], dataset_sha256=model["dataset_sha256"])
     return _emit(directory, "sklearn", ["training.py"], config, {
         "train.py": TRAIN_SCRIPT, "test_train.py": TRAIN_TEST,
-        "README.md": """# Native classification recipe
+        "README.md": """# Native tabular training recipe
 
 Use Python 3.11+ in a fresh virtual environment in this directory. Run
 `python -m pip install -r requirements.txt`, then
 `python test_train.py path/to/original.csv` to verify the input digest and held-out scores.
 Run `python train.py path/to/data.csv` to print a new model as JSON.
 The source CSV stays with you. The configuration contains its hash and the target name.
-Use numeric inputs and a string class column. The training function returns the fitted
+Use the original task and column types. Missing inputs use training medians or modes.
+The fit function in training.py returns the fitted
 scikit-learn pipeline as its first result. No Forge installation is required.
 """ })
 
@@ -50,7 +52,9 @@ In this directory, use Python 3.11+ and a virtual environment. Run
 `python -m pip install -r requirements.txt`, then `python test_api.py` and `python main.py`.
 Use http://127.0.0.1:8000/openapi.json for the available routes.
 POST a JSON object with name and optional description to a configured collection.
-For prediction, GET /schema and POST a features object with all listed numeric fields to /predict.
+For prediction, GET /schema and POST a features object with all listed fields to /predict.
+Use strings for categorical columns, numbers otherwise, and null for missing values when nullable.
+Unseen categories give all-zero indicators. Regression returns a number.
 The service starts with an independent SQLite file when collections are enabled.
 Keep it on loopback. Any local process can access it unless you set FORGE_TOKEN
 to a long random printable ASCII value without spaces and send Authorization: Bearer <token>.
@@ -74,7 +78,8 @@ settings = json.loads(Path(__file__).with_name("config.json").read_text(encoding
 
 
 def train(csv_path):
-    data = read_csv(csv_path, settings["target"], settings["byte_limit"])
+    data = read_csv(csv_path, settings["target"], settings["byte_limit"],
+                    settings["task"], settings["categorical"])
     seed, fraction = settings["seed"], settings["test_size"]
     fitted = fit(data, seed, fraction, settings["max_workers"])
     return make_artifact(data, fitted, evaluate(fitted), seed, fraction)
@@ -84,14 +89,21 @@ if __name__ == "__main__":
     print(json.dumps(train(sys.argv[1]), allow_nan=False, indent=2, sort_keys=True))
 '''
 
-TRAIN_TEST = '''import sys
+TRAIN_TEST = '''import math
+import sys
 from train import settings, train
 
 if __name__ == "__main__":
     result = train(sys.argv[1])
     if result["dataset_sha256"] != settings["dataset_sha256"]:
         raise SystemExit("Input CSV changed. Use the original bytes.")
-    if result["metrics"] != settings["expected_metrics"]:
+    def agrees(key, value):
+        actual = result["metrics"][key]
+        if actual is None or value is None:
+            return actual is value
+        return math.isclose(actual, value, rel_tol=1e-9, abs_tol=1e-10)
+
+    if not all(agrees(k, v) for k, v in settings["expected_metrics"].items()):
         raise SystemExit("Evaluation differs. Check package versions and model settings.")
     print(result["metrics"])
 '''

@@ -1,30 +1,68 @@
-"""Pure scikit-learn training recipe, also shipped verbatim in native exports."""
+"""Standalone, train-only preprocessing and linear models for tabular CSV data."""
 import csv
 import hashlib
 import io
 import math
 import warnings
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import sklearn
+from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.compose import ColumnTransformer
 from sklearn.exceptions import ConvergenceWarning
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, f1_score
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression, Ridge
+from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error, r2_score, root_mean_squared_error
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from threadpoolctl import threadpool_limits
 
+MISSING = {"", "?", "na", "n/a", "nan", "null"}
 
-def read_csv(path, target, byte_limit):
+
+@dataclass
+class Table:
+    names: list[str]
+    groups: dict
+    digest: str
+    task: str
+    categorical: tuple[str, ...]
+
+
+def parse_cell(text, force_text, line):
+    text = text.strip()
+    if text.lower() in MISSING:
+        return None
+    if not text.isprintable() or len(text) > 256:
+        raise ValueError(f"CSV line {line}: use at most 256 printable characters per value.")
+    if not force_text:
+        try:
+            value = float(text)
+        except ValueError:
+            return text
+        if not math.isfinite(value) or abs(value) > 1e100:
+            raise ValueError(f"CSV line {line}: supply finite numbers within ±1e100.")
+        return value
+    return text
+
+
+def read_csv(path, target, byte_limit, task="classification", categorical=()):
+    if task not in ("classification", "regression"):
+        raise ValueError("Choose task='classification' or task='regression'.")
     path = Path(path)
     if not path.is_file():
         raise ValueError(f"Choose an existing local CSV file: {path}")
-    with path.open("rb") as stream:
-        raw = stream.read(byte_limit + 1)
-    if len(raw) > byte_limit:
+    size = path.stat().st_size
+    if size > byte_limit:
         raise ValueError(f"CSV exceeds {byte_limit} bytes. Use a smaller representative sample.")
+    with path.open("rb") as stream:
+        raw = stream.read(size + 1)
+    if len(raw) != size:
+        raise ValueError("CSV size changed during loading. Retry with a stable input.")
     rows = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
     columns = [s.strip() for s in next(rows, [])]
     if (not 2 <= len(columns) <= 257 or len(set(columns)) != len(columns)
@@ -34,6 +72,10 @@ def read_csv(path, target, byte_limit):
         raise ValueError(f"Target {target!r} missing. Choose from {columns}.")
     index = columns.index(target)
     names = [s for s in columns if s != target]
+    if (not isinstance(categorical, (list, tuple)) or any(k not in names for k in categorical)
+            or len(set(categorical)) != len(categorical)):
+        raise ValueError("categorical must list distinct feature names, excluding the target.")
+    forced = set(categorical)
     groups = {}
     count = 0
     for row in rows:
@@ -42,45 +84,55 @@ def read_csv(path, target, byte_limit):
         line = rows.line_num
         if len(row) != len(columns):
             raise ValueError(f"CSV line {line}: expected {len(columns)} fields.")
-        label = row.pop(index).strip()
-        if not label or len(label) > 256 or not label.isprintable():
-            raise ValueError(f"CSV line {line}: supply a label of 1–256 characters.")
-        try:
-            x = tuple(map(float, row))
-        except ValueError as exc:
-            raise ValueError(f"CSV line {line}: fill missing values and encode categorical features.") from exc
-        if any(not math.isfinite(t) or abs(t) > 1e100 for t in x):
-            raise ValueError(f"CSV line {line}: features must be finite numbers within ±1e100.")
-        if x in groups and groups[x][0] != label:
+        label = parse_cell(row.pop(index), task == "classification", line)
+        if label is None:
+            raise ValueError(f"CSV line {line}: missing target label. Targets cannot be imputed.")
+        if task == "regression" and not isinstance(label, float):
+            raise ValueError(f"CSV line {line}: regression needs a finite numeric target.")
+        x = tuple(parse_cell(v, k in forced, line) for k, v in zip(names, row))
+        if task == "classification" and x in groups and groups[x][0] != label:
             raise ValueError(f"CSV line {line}: identical features have conflicting labels. Review the data.")
-        groups.setdefault(x, [label, 0])[1] += 1
+        groups.setdefault(x, []).append(label)
         count += 1
         if count > 100_000 or count * len(names) > 2_000_000:
-            raise ValueError("Use at most 100,000 rows and 2 million numeric cells.")
-    frequencies = Counter(label for label, _ in groups.values())
-    if not 2 <= len(frequencies) <= 64 or min(frequencies.values()) < 2:
-        raise ValueError("Need 2–64 classes and at least two distinct feature rows per class.")
+            raise ValueError("Use at most 100,000 rows and 2 million feature cells.")
+
+    for j, name in enumerate(names):
+        if groups and all(x[j] is None for x in groups):
+            raise ValueError(f"Cannot encode entirely missing feature {name!r}. Remove it or supply values.")
+    if task == "classification":
+        counts = Counter(ys[0] for ys in groups.values())
+        if not 2 <= len(counts) <= 64 or min(counts.values()) < 2:
+            raise ValueError("Need 2–64 classes and at least two distinct feature rows per class.")
+    elif len(groups) < 4:
+        raise ValueError("Regression needs at least four distinct feature rows for a holdout.")
+    for j, name in enumerate(names):
+        if all(copies_target(x[j], y) for x, ys in groups.items() for y in ys):
+            raise ValueError(f"Feature {name!r} copies the target. Remove it to avoid leakage.")
+    return Table(names, groups, hashlib.sha256(raw).hexdigest(), task, tuple(categorical))
+
+
+def copies_target(value, label):
+    if value is None:
+        return False
+    if value == label:
+        return True
     try:
-        labels = {label: float(label) for label in frequencies}
+        return float(value) == float(label)
     except ValueError:
-        labels = {}
-    if labels:
-        for j, name in enumerate(names):
-            if all(x[j] == labels[y] for x, (y, _) in groups.items()):
-                raise ValueError(f"Feature {name!r} copies the target. Remove it to avoid leakage.")
-    return names, groups, hashlib.sha256(raw).hexdigest()
+        return False
 
 
-def fit(data, seed, test_size, max_workers):
-    names, groups, digest = data
-    # Split unique vectors by class, then restore their observation frequencies.
-    # Repeated rows can never land on both sides of this split.
-    by_class = {}
-    for x, (label, _) in groups.items():
-        by_class.setdefault(label, []).append(x)
+def split(data, seed, test_size):
+    # Keep identical input vectors together, including repeated regression measurements.
+    strata = {}
+    for vector, labels in data.groups.items():
+        key = labels[0] if data.task == "classification" else None
+        strata.setdefault(key, []).append(vector)
     train, test = [], []
-    for i, vectors in enumerate(by_class.values()):
-        size = max(1, min(len(vectors) - 1, round(len(vectors) * test_size)))
+    minimum = 2 if data.task == "regression" else 1
+    for i, vectors in enumerate(strata.values()):
+        size = max(minimum, min(len(vectors) - minimum, round(len(vectors) * test_size)))
         left, right = train_test_split(vectors, test_size=size, random_state=(seed + i) % 2**32)
         train.extend(left)
         test.extend(right)
@@ -88,14 +140,98 @@ def fit(data, seed, test_size, max_workers):
     def expand(vectors):
         x, y = [], []
         for v in vectors:
-            label, times = groups[v]
-            x.extend([v] * times)
-            y.extend([label] * times)
+            labels = data.groups[v]
+            x.extend([v] * len(labels))
+            y.extend(labels)
         return x, y
 
-    x_train, y_train = expand(train)
-    x_test, y_test = expand(test)
-    model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, random_state=seed))
+    return *expand(train), *expand(test)
+
+
+class TabularPreprocessor(TransformerMixin, BaseEstimator):
+    """Keep list inputs usable and infer types exclusively from training rows."""
+
+    def __init__(self, names, categorical=()):
+        self.names = names
+        self.categorical = categorical
+
+    def fit(self, X, y=None):
+        self.fit_transform(X, y)
+        return self
+
+    def fit_transform(self, X, y=None):
+        self.n_samples_seen_ = len(X)
+        self.n_features_in_ = len(self.names)
+        self.numeric_, self.categorical_ = [], []
+        width = 0
+        for j, name in enumerate(self.names):
+            values = {row[j] for row in X if row[j] is not None}
+            if not values:
+                raise ValueError(f"Feature {name!r} is entirely missing in training. Add observations or remove it.")
+            if name in self.categorical or any(isinstance(v, str) for v in values):
+                if any(not isinstance(v, str) for v in values):
+                    raise ValueError(f"Mixed numbers and text in {name!r}. Declare it categorical to preserve codes.")
+                if len(values) > 256:
+                    raise ValueError(f"Too many categories in {name!r}. Use at most 256 distinct training values.")
+                self.categorical_.append(j)
+                width += len(values)
+            else:
+                self.numeric_.append(j)
+                width += 1
+        if width > 2048 or width * len(X) > 4_000_000:
+            raise ValueError("Encoded data too large. Reduce categories, columns or rows.")
+        branches = []
+        if self.numeric_:
+            numeric = make_pipeline(SimpleImputer(strategy="median"), StandardScaler())
+            branches.append(("numeric", numeric, self.numeric_))
+        if self.categorical_:
+            category = make_pipeline(SimpleImputer(strategy="most_frequent", missing_values=None),
+                                     OneHotEncoder(handle_unknown="ignore", sparse_output=False))
+            branches.append(("category", category, self.categorical_))
+        self.width_ = width
+        self.transformer_ = ColumnTransformer(branches)
+        return self.transformer_.fit_transform(self._array(X))
+
+    def _array(self, X):
+        values = np.array(X, dtype=object, copy=True)
+        if values.ndim != 2 or values.shape[1] != self.n_features_in_:
+            raise ValueError("Use the original feature order and column count.")
+        if values.shape[0] * self.width_ > 4_000_000:
+            raise ValueError("Encoded data too large. Predict smaller batches.")
+        for j in self.numeric_:
+            if any(isinstance(v, str) for v in values[:, j]):
+                raise ValueError(f"Text in numeric feature {self.names[j]!r}. Check values or declare it categorical.")
+            values[:, j] = values[:, j].astype(float)
+        return values
+
+    def transform(self, X):
+        return self.transformer_.transform(self._array(X))
+
+    def snapshot(self):
+        fitted = self.transformer_.named_transformers_
+        fills, categories = {}, {}
+        means, scales = [], []
+        if self.numeric_:
+            imputer, scaler = fitted["numeric"]
+            means, scales = scaler.mean_.tolist(), scaler.scale_.tolist()
+            fills.update((self.names[j], float(v)) for j, v in zip(self.numeric_, imputer.statistics_))
+        if self.categorical_:
+            imputer, encoder = fitted["category"]
+            for j, value, levels in zip(self.categorical_, imputer.statistics_, encoder.categories_):
+                fills[self.names[j]] = str(value)
+                categories[self.names[j]] = levels.tolist()
+        return dict(fill=fills, categories=categories, mean=means, scale=scales)
+
+
+def fit(data, seed, test_size, max_workers):
+    x_train, y_train, x_test, y_test = split(data, seed, test_size)
+    if data.task == "regression":
+        if len(set(y_train)) < 2:
+            raise ValueError("Regression training targets are constant. Review the target or split.")
+        estimator = Ridge(alpha=1.0, solver="lsqr", tol=1e-9)
+    else:
+        estimator = LogisticRegression(max_iter=1000, random_state=seed)
+    model = make_pipeline(TabularPreprocessor(data.names, data.categorical), estimator)
     with threadpool_limits(limits=max_workers), warnings.catch_warnings():
         warnings.simplefilter("error", ConvergenceWarning)
         try:
@@ -108,15 +244,22 @@ def fit(data, seed, test_size, max_workers):
 def evaluate(fitted):
     model, x, y, n_train = fitted
     predictions = model.predict(x)
-    return dict(train_rows=n_train, test_rows=len(y),
-                accuracy=float(accuracy_score(y, predictions)),
-                macro_f1=float(f1_score(y, predictions, average="macro")))
+    result = dict(train_rows=n_train, test_rows=len(y))
+    if isinstance(model[-1], Ridge):
+        result.update(mae=float(mean_absolute_error(y, predictions)),
+                      rmse=float(root_mean_squared_error(y, predictions)),
+                      r2=float(r2_score(y, predictions)) if len(set(y)) > 1 else None)
+    else:
+        result.update(accuracy=float(accuracy_score(y, predictions)),
+                      macro_f1=float(f1_score(y, predictions, average="macro")))
+    return result
 
 
 def make_artifact(data, fitted, metrics, seed, test_size):
-    scaler, classifier = fitted[0]
-    return dict(format="forge-linear-v1", features=data[0], dataset_sha256=data[2],
+    prep, estimator = fitted[0]
+    return dict(format="forge-linear-v2", task=data.task, features=data.names,
+                declared_categories=list(data.categorical), dataset_sha256=data.digest,
                 sklearn=sklearn.__version__, seed=seed, test_size=test_size, metrics=metrics,
-                mean=scaler.mean_.tolist(), scale=scaler.scale_.tolist(),
-                classes=classifier.classes_.tolist(), weights=classifier.coef_.tolist(),
-                intercept=classifier.intercept_.tolist())
+                classes=estimator.classes_.tolist() if data.task == "classification" else [],
+                weights=np.atleast_2d(estimator.coef_).tolist(),
+                intercept=np.atleast_1d(estimator.intercept_).tolist(), **prep.snapshot())

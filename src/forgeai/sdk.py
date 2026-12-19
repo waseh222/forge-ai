@@ -22,7 +22,14 @@ class ML:
     workflow = TRAIN
 
     def __init__(self, path: str | Path, target: str, *, name: str = "trained_model",
-                 settings: Settings | None = None):
+                 settings: Settings | None = None, task: str = "classification",
+                 categorical: list[str] | tuple[str, ...] = ()):
+        if task not in ("classification", "regression"):
+            raise ValueError("Choose task='classification' or task='regression'.")
+        if not isinstance(categorical, (tuple, list)):
+            raise ValueError("Use a list of categorical feature names.")
+        self.task = task
+        self.categorical = tuple(categorical)
         self.settings = settings or current()
         self.path = Path(path).resolve()
         self.target = target
@@ -53,7 +60,7 @@ class ML:
         """Return the held-out metrics measured during the last successful train()."""
         return dict(self._trained()["metrics"])
 
-    def predict(self, features: dict) -> str:
+    def predict(self, features: dict) -> str | float:
         return predict(self._trained(), features)
 
     def export_code(self, target: str = "sklearn", directory: str | Path = "native-ml") -> Path:

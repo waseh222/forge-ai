@@ -1,33 +1,31 @@
-# Release gate • 0.1.0
+# Release gate • 0.2.0
 
-The release gate is the three connected local workflows. Evidence was collected on Windows with CPython 3.11.9, SQLite 3.45.1, CPU execution and no model provider. An existing, separately located diagnostics prototype provided the same Python import. Its files and installation were left untouched.
+The acceptance criteria extend the [previous release](v0.1.0-release.md). The three original Python workflows, API routes, CLI and v1 snapshot reader must keep working. A regression fit must produce numerical predictions and independently verifiable held-out errors. A category absent during fitting and a missing input must work through both standalone exports and the live service.
 
-| Gate | Evidence |
+| Gate | Verification |
 |---|---|
-| Install a wheel and invoke the CLI | Built with setuptools and pip, installed with ml, api and dev extras in a workspace virtual environment. The environment inherited system packages and used a local FastAPI upgrade. The installed forge doctor reported no issues. A fully clean network install and other operating systems remain untested. |
-| Validate configuration, graph, lazy imports and diagnostics | [Core tests](../tests/test_core.py) exercise invalid settings, policy checks, dependency preflight, cycle rejection, adapter selection and execution order. |
-| Train, evaluate, persist and export | [ML tests](../tests/test_ml.py) compare all 96 binary sample predictions plus a separate multiclass fixture with scikit-learn. [Export tests](../tests/test_export.py) block Forge imports in child processes and compare the retrained model document to the original. |
-| Persist CRUD across processes | [Loopback test](../tests/test_loopback.py) starts the CLI on 127.0.0.1, creates a record, sends a prediction, stops the process and reads the record from another process. |
-| Connect a stored model and CRUD | [API tests](../tests/test_api.py) cover request validation, optional bearer access, disposable tests and resource boundaries. The exported combined service passed ten smoke checks. |
-| Record results and costs | [Installed wheel test log](test-results.txt) records 43 passes. [Benchmark history](../benchmarks/README.md) compares warm execution with direct native calls. |
+| Existing workflows | The original 43 tests ran unchanged. New training on the original data matched all 96 legacy predictions and both holdout metrics. The pinned v1 snapshot also re-exported with identical bytes. |
+| Leakage and preprocessing | [Tabular tests](../tests/test_tabular.py) perturb holdout values and categories, verify unchanged training statistics and coefficients, check unknown categories, repeated inputs, bound checks, missing markers and all-missing columns. |
+| Regression | Compare all 320 numeric and mixed regression predictions with the fitted scikit-learn pipelines. Recompute MAE, RMSE and R² from independent formulas. A separate constant-holdout test checks JSON null. |
+| Service and exports | [Integration tests](../tests/test_v2_services.py) cover nullable POST bodies, incorrect field types, unknown categories, forced string codes, command-line inspection, HTTP regression on loopback, CLI exports and scripts run with Forge imports blocked. |
+| Performance and reproducibility | The [measurement record](../benchmarks/README.md) compares all four feature and task combinations and a SQLite cycle. Model digests match before and after the performance changes. |
 
-## Experiment register
+## Verification environment
 
-1. The first in-sandbox HTTP probe stalled during Windows asyncio socket-pair creation. A timed probe identified that boundary. The same test and the final suite passed with local socket access enabled. No public server was launched.
-2. Seed 42, 25% per-class holdout, standardized logistic regression, 96 synthetic rows. Accuracy and macro F1 both measured 0.916667. Repeated training produced the same revision in this environment. Changing the seed retained a separately readable earlier revision.
-3. The initial suite passed 42 tests. A numeric target-copy case and non-finite HTTP input checks were added. The expanded source suite passed 43 tests. Running from the installed wheel with the source import path removed also passed 43 tests.
-4. The native path took less time to train in the warm benchmark. Preserve the extra steps until profiling can distinguish dependency resolution from persistence costs.
+Windows, CPython 3.11.9, single-machine CPU execution. The wheel was installed with version constraints in a workspace virtual environment inheriting system dependencies, with a local FastAPI upgrade. There was no fresh download of the entire dependency set. The [test log](test-results.txt) records the installed release suite. The test client and loopback probes ran with local socket access enabled. The earlier release artifacts were retained separately.
 
-## Synthetic dataset card
+## Fixture and experiment register
 
-The generated demonstration models fictitious customer retention. There are no customer records. For i from 0 through 95, sessions is (11i + 5) modulo 27, days_idle is (7i + 13) modulo 31 and tickets is (5i + 2) modulo 7. Label a row left when days_idle − sessions + 0.9 × tickets + ((23i modulo 13) − 6) exceeds 5. Otherwise label it stayed. The formula deliberately makes a simple model useful. It supplies no evidence of real-world retention performance.
+- **Legacy classification.** The [0.1.0 notes](v0.1.0-release.md) describe the 96-row retention fixture. The earlier test log remains [available](v0.1.0-tests.txt).
+- **Mixed classification.** The 160-row churn fixture combines months, plan, tickets and region. Its formula gives more weight to tickets and plan. Every thirteenth plan and eleventh ticket count is missing, counting from row zero.
+- **Regression.** The 160-row numeric housing fixture contains area, age and a synthetic price. The mixed fixture adds zone and style and blanks some ages and zones. Price starts at 24,000, adds 1,420 per area unit, subtracts 910 per age unit, then adds zone and style adjustments and bounded deterministic variation. It has no currency or real market interpretation.
+- **Model comparison.** All release measurements use seed 42 and a quarter holdout. Refit, export, snapshot integrity and differential checks were performed without any external model API. The hyperparameters were fixed in advance.
+- **Performance check.** The first benchmark identified file-read allocation overhead. A bounded reader and single preprocessing pass improved warm training speed while preserving artifact bytes on this machine. The original and final raw samples are retained.
 
-## Prioritized backlog
+## Remaining backlog
 
-1. Verify fresh installations on Linux, Windows and macOS with a version matrix, distribution hashes and constrained-memory runs. Keep wheel, CLI and export parity as required gates.
-2. Add categorical and missing-value preprocessing only with train-only fitting, unseen-category tests and equivalent standalone predictions. Add regression as an explicit task with separate metrics and contracts.
-3. Measure failure recovery, row-group splits, concurrent load and inference near decision boundaries. Require reproducible comparisons before adding an optimization pass.
-4. Review stronger identity, audit and storage isolation before considering multi-user deployment. Design a separate permission boundary before considering untrusted plugins.
-5. Evaluate the broader roadmap incrementally. Full-stack generation, mobile and desktop applications, RAG, agents, scientific tools, distributed services, Studio and the remaining reference applications are future work.
-
-This is an unpublished preview. Licensing for the new implementation is a project-owner decision. No redistribution license has been selected.
+1. Validate clean installs across operating systems, Python versions and constrained-memory machines. Measure performance on larger datasets.
+2. Provide group-aware and chronological splits, broader preprocessing policies and cross-validation with per-fold fitting.
+3. Test concurrency, recovery and near-boundary predictions. Evaluate search and model-selection strategies against the fixed baselines.
+4. Address multi-user authentication and storage isolation before exposing services beyond loopback. Require separate isolation before untrusted plugins.
+5. Continue the broader roadmap through measured releases. No external deployment, hosted registry or distribution license is included.
