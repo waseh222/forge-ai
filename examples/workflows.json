@@ -1,0 +1,128 @@
+{
+  "training": {
+    "version": 1,
+    "steps": [
+      {
+        "id": "data",
+        "operation": "sklearn.read",
+        "inputs": [],
+        "contract": {
+          "name": "read",
+          "inputs": [],
+          "output": "table",
+          "permissions": [
+            "csv.read"
+          ]
+        },
+        "adapter_version": "1"
+      },
+      {
+        "id": "fit",
+        "operation": "sklearn.fit",
+        "inputs": [
+          "data"
+        ],
+        "contract": {
+          "name": "fit",
+          "inputs": [
+            "table"
+          ],
+          "output": "fitted",
+          "permissions": []
+        },
+        "adapter_version": "1"
+      },
+      {
+        "id": "metrics",
+        "operation": "sklearn.evaluate",
+        "inputs": [
+          "fit"
+        ],
+        "contract": {
+          "name": "evaluate",
+          "inputs": [
+            "fitted"
+          ],
+          "output": "metrics",
+          "permissions": []
+        },
+        "adapter_version": "1"
+      },
+      {
+        "id": "model",
+        "operation": "sklearn.encode",
+        "inputs": [
+          "data",
+          "fit",
+          "metrics"
+        ],
+        "contract": {
+          "name": "encode",
+          "inputs": [
+            "table",
+            "fitted",
+            "metrics"
+          ],
+          "output": "linear",
+          "permissions": []
+        },
+        "adapter_version": "1"
+      },
+      {
+        "id": "revision",
+        "operation": "store.save",
+        "inputs": [
+          "model"
+        ],
+        "contract": {
+          "name": "save",
+          "inputs": [
+            "linear"
+          ],
+          "output": "revision",
+          "permissions": [
+            "model.write"
+          ]
+        },
+        "adapter_version": "1"
+      }
+    ]
+  },
+  "combined": {
+    "version": 1,
+    "steps": [
+      {
+        "id": "snapshot",
+        "operation": "store.load",
+        "inputs": [],
+        "contract": {
+          "name": "load",
+          "inputs": [],
+          "output": "snapshot",
+          "permissions": [
+            "model.read"
+          ]
+        },
+        "adapter_version": "1"
+      },
+      {
+        "id": "app",
+        "operation": "fastapi.combined",
+        "inputs": [
+          "snapshot"
+        ],
+        "contract": {
+          "name": "combined",
+          "inputs": [
+            "snapshot"
+          ],
+          "output": "asgi",
+          "permissions": [
+            "sqlite.write"
+          ]
+        },
+        "adapter_version": "1"
+      }
+    ]
+  }
+}

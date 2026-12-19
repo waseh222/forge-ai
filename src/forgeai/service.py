@@ -1,0 +1,188 @@
+"""Native FastAPI and SQLite service, shared with standalone exports."""
+import os
+import secrets
+import sqlite3
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, FastAPI, HTTPException, Path as PathParam, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+    name: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=4000)
+
+
+class Stored(Record):
+    id: int
+
+
+class Sample(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    features: dict[str, StrictInt | StrictFloat] = Field(min_length=1, max_length=256)
+
+
+ItemId = Annotated[int, PathParam(ge=1, le=2**63 - 1)]
+
+
+@contextmanager
+def connection(path):
+    with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        db.row_factory = sqlite3.Row
+        yield db
+
+
+def resource_router(resource: str, path: Path):
+    router = APIRouter(prefix="/" + resource, tags=[resource])
+
+    def get_record(db, item_id):
+        row = db.execute("SELECT id,name,description FROM records WHERE resource=? AND id=?",
+                         (resource, item_id)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Record not found.")
+        return dict(row)
+
+    @router.post("", status_code=201)
+    def create(item: Record) -> Stored:
+        with connection(path) as db:
+            cursor = db.execute("INSERT INTO records(resource,name,description) VALUES(?,?,?)",
+                                (resource, item.name, item.description))
+            return Stored(id=cursor.lastrowid, **item.model_dump())
+
+    @router.get("")
+    def listing(limit: int = Query(50, ge=1, le=100),
+                offset: int = Query(0, ge=0, le=2**63 - 1)) -> list[Stored]:
+        with connection(path) as db:
+            rows = db.execute("SELECT id,name,description FROM records WHERE resource=? "
+                              "ORDER BY id LIMIT ? OFFSET ?", (resource, limit, offset))
+            return [Stored(**row) for row in rows]
+
+    @router.get("/{item_id}")
+    def get_one(item_id: ItemId) -> Stored:
+        with connection(path) as db:
+            return Stored(**get_record(db, item_id))
+
+    @router.put("/{item_id}")
+    def replace(item_id: ItemId, item: Record) -> Stored:
+        with connection(path) as db:
+            db.execute("UPDATE records SET name=?,description=? WHERE resource=? AND id=?",
+                       (item.name, item.description, resource, item_id))
+            return Stored(**get_record(db, item_id))
+
+    @router.delete("/{item_id}", status_code=204)
+    def remove(item_id: ItemId):
+        with connection(path) as db:
+            result = db.execute("DELETE FROM records WHERE resource=? AND id=?", (resource, item_id))
+            if not result.rowcount:
+                raise HTTPException(404, "Record not found.")
+
+    return router
+
+
+def build_service(title, resources, database, model=None, predict=None):
+    token = os.getenv("FORGE_TOKEN")
+    if token is not None and (len(token) < 24 or not token.isascii() or not token.isprintable()
+                              or any(c.isspace() for c in token)):
+        raise ValueError("Set FORGE_TOKEN to at least 24 visible ASCII characters without spaces.")
+    app = FastAPI(title=title, version="0.1.0", docs_url=None, redoc_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, exc):
+        # Avoid reflecting raw fields or serializing non-finite input in errors.
+        errors = [{"type": e["type"], "location": list(e["loc"])[:3]}
+                  for e in exc.errors()[:8]]
+        return JSONResponse({"detail": errors}, status_code=422)
+
+    @app.middleware("http")
+    async def local_requests(request: Request, call_next):
+        if "origin" in request.headers:
+            return JSONResponse({"detail": "Browser origins disabled."}, status_code=403)
+        if token is not None and not secrets.compare_digest(
+                request.headers.get("authorization", "").encode(), f"Bearer {token}".encode()):
+            return JSONResponse({"detail": "Bearer token required."}, status_code=401,
+                                headers={"WWW-Authenticate": "Bearer"})
+        if request.method in ("POST", "PUT"):
+            length = request.headers.get("content-length", "")
+            if ("transfer-encoding" in request.headers or not length.isdecimal()
+                    or len(length) > 6 or int(length) > 65536):
+                return JSONResponse({"detail": "Supply Content-Length up to 65536."}, status_code=413)
+        return await call_next(request)
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok"}
+
+    if resources:
+        database = Path(database)
+        database.parent.mkdir(parents=True, exist_ok=True)
+        with connection(database) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                       "resource TEXT NOT NULL,name TEXT NOT NULL,description TEXT NOT NULL)")
+            db.execute("CREATE INDEX IF NOT EXISTS records_by_resource ON records(resource,id)")
+        for resource in resources:
+            app.include_router(resource_router(resource, database))
+
+    if model is not None:
+        @app.get("/schema")
+        def schema():
+            return {"features": model["features"], "classes": model["classes"]}
+
+        @app.post("/predict")
+        def classify(item: Sample) -> dict[str, str]:
+            try:
+                return {"prediction": predict(model, item.features)}
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+    return app
+
+
+def serve(app, port=8000):
+    import uvicorn
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Use a TCP port from 1 to 65535.")
+    uvicorn.run(app, host="127.0.0.1", port=port, access_log=False, proxy_headers=False,
+                ws="none", limit_concurrency=32)
+
+
+def smoke(app, resources, model):
+    """Use with a disposable database only."""
+    from fastapi.testclient import TestClient
+
+    checks = []
+
+    def expect(response, code):
+        if response.status_code != code:
+            raise RuntimeError(f"{response.request.method} {response.request.url.path}: "
+                               f"expected {code}, got {response.status_code}")
+        checks.append(f"{response.request.method} {response.request.url.path} {code}")
+        return response
+
+    token = os.getenv("FORGE_TOKEN")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    with TestClient(app, base_url="http://127.0.0.1", headers=headers) as client:
+        expect(client.get("/health"), 200)
+        expect(client.get("/openapi.json"), 200)
+        for key in resources:
+            url = "/" + key
+            created = expect(client.post(url, json={"name": "Example"}), 201).json()
+            item = url + "/" + str(created["id"])
+            expect(client.get(item), 200)
+            expect(client.put(item, json={"name": "Revised"}), 200)
+            if expect(client.get(url), 200).json()[0]["name"] != "Revised":
+                raise RuntimeError("Update was not persisted.")
+            expect(client.delete(item), 204)
+            expect(client.get(item), 404)
+        if model:
+            fields = dict(zip(model["features"], model["mean"]))
+            result = expect(client.post("/predict", json={"features": fields}), 200)
+            if result.json()["prediction"] not in model["classes"]:
+                raise RuntimeError("Invalid prediction class.")
+            expect(client.post("/predict", json={"features": {}}), 422)
+    return checks

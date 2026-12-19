@@ -1,0 +1,131 @@
+"""Standalone exports. Only known recipe sources and JSON data enter an export."""
+import json
+from importlib.metadata import version
+from pathlib import Path
+
+from .adapters import builtins
+
+
+def _emit(directory, adapter, sources, config, files):
+    manifest = builtins().adapters[adapter]
+    requirements = [s.split(">")[0] for s in manifest.dependencies]
+    files["requirements.txt"] = "".join(f"{key}=={version(key)}\n" for key in requirements)
+    files["config.json"] = json.dumps(config, allow_nan=False, indent=2, sort_keys=True)
+    for filename in sources:
+        files[filename] = Path(__file__).with_name(filename).read_text(encoding="utf-8")
+    out = Path(directory)
+    if out.exists():
+        raise FileExistsError(f"Choose a new export directory. {out} already exists.")
+    out.mkdir(parents=True)
+    for filename, text in files.items():
+        with (out / filename).open("x", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    return out
+
+
+def export_training(directory, target, settings, model):
+    config = dict(target=target, seed=model["seed"], test_size=model["test_size"],
+                  byte_limit=settings.csv_limit, max_workers=settings.max_workers,
+                  expected_metrics=model["metrics"], dataset_sha256=model["dataset_sha256"])
+    return _emit(directory, "sklearn", ["training.py"], config, {
+        "train.py": TRAIN_SCRIPT, "test_train.py": TRAIN_TEST,
+        "README.md": """# Native classification recipe
+
+Use Python 3.11+ in a fresh virtual environment in this directory. Run
+`python -m pip install -r requirements.txt`, then
+`python test_train.py path/to/original.csv` to verify the input digest and held-out scores.
+Run `python train.py path/to/data.csv` to print a new model as JSON.
+The source CSV stays with you. The configuration contains its hash and the target name.
+Use numeric inputs and a string class column. The training function returns the fitted
+scikit-learn pipeline as its first result. No Forge installation is required.
+""" })
+
+
+def export_service(directory, title, resources, loaded):
+    sources = ["service.py"]
+    files = {"main.py": SERVER_SCRIPT, "test_api.py": SERVER_TEST,
+             "README.md": """# Native local service
+
+In this directory, use Python 3.11+ and a virtual environment. Run
+`python -m pip install -r requirements.txt`, then `python test_api.py` and `python main.py`.
+Use http://127.0.0.1:8000/openapi.json for the available routes.
+POST a JSON object with name and optional description to a configured collection.
+For prediction, GET /schema and POST a features object with all listed numeric fields to /predict.
+The service starts with an independent SQLite file when collections are enabled.
+Keep it on loopback. Any local process can access it unless you set FORGE_TOKEN
+to a long random printable ASCII value without spaces and send Authorization: Bearer <token>.
+The model, if included, contains learned parameters. Treat the entire directory as private.
+"""}
+    if loaded:
+        sources.append("portable.py")
+        files["model.json"] = json.dumps(loaded[0], sort_keys=True, allow_nan=False, indent=2)
+    config = dict(title=title, resources=resources, revision=loaded[1] if loaded else None)
+    return _emit(directory, "fastapi", sources, config, files)
+
+
+TRAIN_SCRIPT = '''"""Retrain with the saved split and preprocessing recipe."""
+import json
+import sys
+from pathlib import Path
+
+from training import evaluate, fit, make_artifact, read_csv
+
+settings = json.loads(Path(__file__).with_name("config.json").read_text(encoding="utf-8"))
+
+
+def train(csv_path):
+    data = read_csv(csv_path, settings["target"], settings["byte_limit"])
+    seed, fraction = settings["seed"], settings["test_size"]
+    fitted = fit(data, seed, fraction, settings["max_workers"])
+    return make_artifact(data, fitted, evaluate(fitted), seed, fraction)
+
+
+if __name__ == "__main__":
+    print(json.dumps(train(sys.argv[1]), allow_nan=False, indent=2, sort_keys=True))
+'''
+
+TRAIN_TEST = '''import sys
+from train import settings, train
+
+if __name__ == "__main__":
+    result = train(sys.argv[1])
+    if result["dataset_sha256"] != settings["dataset_sha256"]:
+        raise SystemExit("Input CSV changed. Use the original bytes.")
+    if result["metrics"] != settings["expected_metrics"]:
+        raise SystemExit("Evaluation differs. Check package versions and model settings.")
+    print(result["metrics"])
+'''
+
+SERVER_SCRIPT = '''"""Start the self-contained local API."""
+import json
+from pathlib import Path
+
+from service import build_service, serve
+
+root = Path(__file__).resolve().parent
+config = json.loads((root / "config.json").read_text(encoding="utf-8"))
+model = predict = None
+if config["revision"]:
+    from portable import predict, read_model
+    model = read_model(root / "model.json", config["revision"])
+
+
+def create_app(database):
+    return build_service(config["title"], config["resources"], database, model, predict)
+
+
+if __name__ == "__main__":
+    serve(create_app(root / "records.sqlite3"))
+'''
+
+SERVER_TEST = '''from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from main import config, create_app, model
+from service import smoke
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as folder:
+        app = create_app(Path(folder) / "test.sqlite3")
+        print(smoke(app, config["resources"], model))
+'''

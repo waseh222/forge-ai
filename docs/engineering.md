@@ -1,0 +1,70 @@
+# Engineering notes
+
+## Scope and research ledger • 2026-12-19
+
+The question for this milestone was whether a single small Python interface could take a local numeric CSV through holdout evaluation, make the same model available to a separate service process, and leave developers with runnable native source.
+
+| Existing work | What we reused or learned | Gap tested here |
+|---|---|---|
+| [Pedregosa et al., JMLR 2011](https://www.jmlr.org/papers/v12/pedregosa11a.html) and [scikit-learn pitfalls](https://scikit-learn.org/stable/common_pitfalls.html) | Use the estimator API and fit a pipeline after splitting | Carry field order, scaling parameters and split provenance from training into a separately started service |
+| [FastAPI SQL tutorial](https://fastapi.tiangolo.com/tutorial/sql-databases/) and [SQLite interface](https://docs.python.org/3/library/sqlite3.html) | Use typed HTTP bodies, transactions and bound values | Declare repeated resource routes without hand-maintaining SQL per resource |
+| [BentoML service guide](https://docs.bentoml.com/en/latest/get-started/hello-world.html) | Typed inference services already exist | Test whether a local classifier and ordinary CRUD can share a small service, then leave the framework together |
+| [MLflow Models](https://mlflow.org/docs/latest/ml/model/) | Model formats, signatures and environments are established ideas | Evaluate a deliberately narrow snapshot readable by Python without an experiment server |
+| [Model persistence trade-offs](https://scikit-learn.org/stable/model_persistence.html) | Loading executable Python objects crosses a trust boundary | Preserve a supported classifier's inference behavior without loading a serialized estimator |
+
+These gaps concern integration work for this specific application. The review did not establish that other frameworks lack these capabilities. No novelty, competitive speed advantage or cross-framework compatibility is claimed.
+
+## Decisions
+
+**ADR 001 · Modular Python package.** A separate trainer service, database server and registry would each add a local installation and failure point. One process trains, a second can read a revision, and ordinary files coordinate the two. SQLite serializes writes. Revisit service boundaries if concurrency or separate trust domains become requirements.
+
+**ADR 002 · Small typed operation graph.** A fixed sequence would be shorter. A general compiler would require additional contracts before the first app could run. The selected graph represents producer IDs, ordered named input types, output types, permissions and adapter versions. A topological pass rejects cycles, missing inputs and incompatible edges before execution. Adapter loading occurs only after permission checks. Traces contain step IDs, success and elapsed time. The graph checks declared types. Python values still need validation at their boundaries.
+
+```text
+CSV → table → standardized logistic pipeline → held-out metrics
+       └──────────────┴────────────────────────────┴→ JSON → revision
+                                                               ↓
+SQLite → projects router ───────────────────────────────→ FastAPI ← snapshot
+```
+
+See [the machine-readable plans](../examples/workflows.json). Use `model.workflow.describe(model.runtime.registry)` and `model.runtime.trace` to inspect a run. Plans describe topology. They do not contain file paths, credentials, Python code or all runtime settings.
+
+**ADR 003 · Data-only model.** A generic persistence system could handle more models. Exporting only the scaler and linear classifier parameters keeps serving independent of NumPy and scikit-learn. For a binary model a positive decision selects the second label. Multiclass selection takes the first highest score. Floating-point accumulation can change decisions arbitrarily close to a boundary. Differential tests cover the included binary and multiclass samples. A digest protects comparison to known bytes. It does not authenticate the author.
+
+**ADR 004 · Export the tested source.** Standalone projects copy the same native recipe modules as the installed package, with small launch scripts and JSON configuration. They contain no dynamic evaluation of model contents. Native edits after export belong to the developer. Export always requires a new directory.
+
+## Adapter extension
+
+Only developers running trusted Python can register adapters. Each operation receives a context followed by the outputs of its named predecessors. The namespace selects the exact backend. There is no implicit fallback or auto-discovery.
+
+```python
+from forgeai.engine import Adapter, Operation, Registry, Runtime, Step, Workflow
+
+registry = Registry()
+registry.register(Adapter(
+    name="demo", version="1",
+    operations=(Operation("size", (), "integer"),),
+    dependencies=(), resources="CPU, constant space",
+    limits="Context must support len()",
+    loader=lambda: {"size": lambda context: len(context)},
+), trusted=True)
+plan = Workflow((Step("rows", "demo.size"),))
+print(Runtime(registry).run(plan, [10, 20, 30]))
+```
+
+Adapters can declare version bounds through Python requirement strings and request specific permissions on operations. Grant only reviewed capabilities when constructing Runtime. Registration and loading run in-process. New backends can use the graph API directly. The convenience builders select the built-in adapters.
+
+## Dependency inventory
+
+Versions and license expressions were checked against installed distribution metadata. The direct versions below ran in the verification environment. The package defines supported bounds in [pyproject.toml](../pyproject.toml). The tested [Windows constraints](../requirements-windows-py311.txt) include transitive dependencies.
+
+| Role | Version tested | License declared |
+|---|---|---|
+| Core | packaging 26.2 | Apache-2.0 OR BSD-2-Clause |
+| Training | scikit-learn 1.9.0, threadpoolctl 3.6.0 | BSD-3-Clause |
+| Web validation | FastAPI 0.168.3, Pydantic 2.13.4 | MIT |
+| ASGI and tests | Starlette 1.6.0, Uvicorn 0.52.4, httpx2 2.16.0 | BSD-3-Clause |
+| Development | pytest 9.1.1, psutil 7.2.2 | MIT, BSD-3-Clause |
+| Storage | Python sqlite3 with SQLite 3.45.1 | Standard library binding and SQLite runtime |
+
+The preinstalled FastAPI 0.162.0 was excluded after reviewing the [upstream advisory](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r). The patched version was installed only into the verification environment. Active upstream documentation, release metadata and local import checks support this selection. No exhaustive audit of transitive dependencies, future releases or redistribution obligations was performed.

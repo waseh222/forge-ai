@@ -1,0 +1,76 @@
+import argparse
+import csv
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+from . import API, ML, Settings, __version__
+from .adapters import builtins
+from .store import load
+
+
+def parse(argv):
+    cli = argparse.ArgumentParser(prog="forge", description="Local training, SQLite and prediction services")
+    cli.add_argument("--version", action="version", version=__version__)
+    cli.add_argument("--root", type=Path, default=Path(".forge"), help="Local state directory")
+    sub = cli.add_subparsers(dest="command", required=True)
+    sub.add_parser("doctor", help="Check installed adapter dependencies")
+    train = sub.add_parser("train", help="Train, score and save a local classifier")
+    train.add_argument("csv", type=Path)
+    train.add_argument("--target", required=True)
+    train.add_argument("--name", default="trained_model")
+    train.add_argument("--seed", type=int, default=42)
+    train.add_argument("--export", type=Path, help="Write standalone scikit-learn source")
+    for name in ("inspect", "test", "serve", "export"):
+        p = sub.add_parser(name, help={"inspect": "Inspect a model snapshot", "test": "Smoke-test declared routes",
+                                      "serve": "Serve on loopback", "export": "Write standalone FastAPI source"}[name])
+        p.add_argument("--model", default="trained_model" if name == "inspect" else None)
+        p.add_argument("--revision")
+        if name != "inspect":
+            p.add_argument("--name", default="LocalAPI")
+            p.add_argument("--crud", action="append", default=[], metavar="RESOURCE")
+        if name == "serve":
+            p.add_argument("--port", type=int, default=8000)
+        if name == "export":
+            p.add_argument("directory", type=Path)
+    return cli.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    a = parse(argv)
+    try:
+        settings = Settings(root=a.root, seed=getattr(a, "seed", 42))
+        if a.command == "doctor":
+            result = {k: v.problems() for k, v in builtins().adapters.items()}
+            print(json.dumps(result, indent=2))
+            return int(any(result.values()))
+        if a.command == "train":
+            model = ML(a.csv, a.target, settings=settings, name=a.name).train()
+            result = dict(metrics=model.evaluate(), revision=model.revision, trace=model.runtime.trace)
+            if a.export:
+                result["export"] = str(model.export_code(directory=a.export))
+        elif a.command == "inspect":
+            doc, revision = load(settings.root, a.model, a.revision)
+            result = {k: doc[k] for k in ("features", "classes", "metrics", "dataset_sha256", "sklearn")}
+            result["revision"] = revision
+        else:
+            app = API(a.name, settings=settings)
+            for resource in a.crud:
+                app.crud(resource)
+            if a.model:
+                app.model(a.model, revision=a.revision)
+            elif a.revision:
+                raise ValueError("--revision requires --model.")
+            if a.command == "serve":
+                app.run(a.port)
+                return 0
+            if a.command == "test":
+                result = {"checks": app.test()}
+            else:
+                result = {"directory": str(app.export_code(a.directory))}
+        print(json.dumps(result, indent=2, allow_nan=False))
+        return 0
+    except (ValueError, TypeError, RuntimeError, OSError, csv.Error, sqlite3.Error, ImportError) as exc:
+        print(json.dumps({"error": str(exc), "command": a.command}), file=sys.stderr)
+        return 2

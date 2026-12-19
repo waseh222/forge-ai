@@ -1,0 +1,18 @@
+# Local trust boundaries
+
+This release is for development on a trusted computer. The launcher binds 127.0.0.1, disables forwarded headers, limits concurrent connections and disables WebSockets. The native app allows only localhost and 127.0.0.1 host headers. It rejects Origin headers and requires a declared size of at most 64 KiB for POST and PUT. JSON request validation reports error types and locations. The service does not use browser cookies.
+
+**Any local process can read, modify or delete records by default.** For additional control, supply FORGE_TOKEN through the environment before building the app. Use a randomly generated secret with at least 24 printable ASCII characters and no spaces. Requests including health and schema then require an Authorization header containing Bearer followed by the token. Never commit it. A shared token cannot identify individual users. Keep this service behind the local machine boundary. There is no TLS, user account system, tenant isolation or public deployment hardening.
+
+| Risk | Control | Residual risk and operator action |
+|---|---|---|
+| Model substitution | Data-only JSON, size cap, dimensional validation and SHA-256 check | Checksums detect changes against a known digest. An attacker controlling both files can replace the current pointer. Protect the directory and pin independently trusted revisions. |
+| Data disclosure | No CSV copied into exports, access logs disabled, parameterized SQLite queries | Weights, labels, column names, scores, database and dataset digest may be sensitive. Use private folders and encrypt storage as needed. |
+| Local file writes | Portable resource names, immutable revisions, fresh export directories, disposable test DB | Roots and their parents must be trusted. Symlink races, shared writers and hostile SQLite files are outside scope. Back up data before deletion. |
+| Untrusted extensions | Explicit trusted registration, dependency and graph preflight | Adapter code runs in the current process with its full privileges. Permissions are declarations, not an OS sandbox. Never register unreviewed code. |
+| Resource exhaustion | CSV size, class and dimension limits, bounded list pages and thread limits | Peak RAM and CPU time remain workload dependent. Avoid hostile files and requests. Thread limits may affect other simultaneous fits in the process. |
+| Dependency drift | Version checks and a tested Windows constraints file | Constraints carry no distribution hashes. Reassess advisories and licenses before distribution. |
+
+Delete a record only after checking the ID. SQLite keeps no application undo history. To reset without losing data, close the service, retain the entire old state directory, then select a different root. No telemetry, package downloads, paid calls, or external deployments occur in the built-in workflows. The package installer can access its configured index.
+
+FastAPI versions below 0.163.2 are excluded following [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r). The local checks are limited to documented boundaries and selected failure cases. No independent security audit was performed.
