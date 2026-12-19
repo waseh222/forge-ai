@@ -1,0 +1,68 @@
+{
+  "categories": {
+    "plan": [
+      "basic",
+      "plus",
+      "standard"
+    ],
+    "region": [
+      "East",
+      "North",
+      "South",
+      "West"
+    ]
+  },
+  "classes": [
+    "left",
+    "stayed"
+  ],
+  "dataset_sha256": "fd6483abc62dcfdb4f3b0a951b9a2bb642351afe10cb4186130661e50189134d",
+  "declared_categories": [],
+  "features": [
+    "months",
+    "plan",
+    "tickets",
+    "region"
+  ],
+  "fill": {
+    "months": 81.5,
+    "plan": "standard",
+    "region": "South",
+    "tickets": 4.0
+  },
+  "format": "forge-linear-v2",
+  "intercept": [
+    0.8700552437312644
+  ],
+  "mean": [
+    81.66666666666667,
+    3.9916666666666667
+  ],
+  "metrics": {
+    "accuracy": 0.875,
+    "macro_f1": 0.8742928975487115,
+    "test_rows": 40,
+    "train_rows": 120
+  },
+  "scale": [
+    46.48697547581353,
+    2.5049811487425524
+  ],
+  "seed": 42,
+  "sklearn": "1.9.0",
+  "task": "classification",
+  "test_size": 0.25,
+  "weights": [
+    [
+      1.570341149423122,
+      -2.6618735294261597,
+      -0.1201778361104775,
+      1.2317530169282491,
+      -1.1112543175510199,
+      -0.20281727720670614,
+      0.35627956698036967,
+      -0.23015729274268845,
+      0.07701586623577648
+    ]
+  ]
+}

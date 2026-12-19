@@ -13,7 +13,9 @@ This release is for development on a trusted computer. The launcher binds 127.0.
 | Resource exhaustion | CSV size, class and dimension limits, bounded list pages and thread limits | Peak RAM and CPU time remain workload dependent. Avoid hostile files and requests. Thread limits may affect other simultaneous fits in the process. |
 | Dependency drift | Version checks and a tested Windows constraints file | Constraints carry no distribution hashes. Reassess advisories and licenses before distribution. |
 
-Categorical levels are stored as readable strings in v2 snapshots and service exports. Exclude personal identifiers, secrets and free text. Inspect model JSON before sharing. A category absent from training may still be accepted at prediction time. Monitor the frequency of missing or unfamiliar inputs when evaluating performance.
+Search accepts named model families and bounded numeric grids. It does not load user-supplied Python estimators. The 12-candidate and 10-fold ceilings bound fit count only. Individual fits may still consume significant CPU and memory. Search reports include model settings, fold counts and quality measurements. Tree snapshots also disclose thresholds and leaf outputs. Keep these artifacts private when training on sensitive data.
+
+Categorical levels are stored as readable strings in v2 and v3 snapshots and service exports. Exclude personal identifiers, secrets and free text. Inspect model JSON before sharing. A category absent from training may still be accepted at prediction time. Monitor the frequency of missing or unfamiliar inputs when evaluating performance.
 
 Delete a record only after checking the ID. SQLite keeps no application undo history. To reset without losing data, close the service, retain the entire old state directory, then select a different root. No telemetry, package downloads, paid calls, or external deployments occur in the built-in workflows. The package installer can access its configured index.
 

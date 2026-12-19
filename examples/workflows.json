@@ -14,7 +14,7 @@
             "csv.read"
           ]
         },
-        "adapter_version": "2"
+        "adapter_version": "3"
       },
       {
         "id": "fit",
@@ -30,7 +30,7 @@
           "output": "fitted",
           "permissions": []
         },
-        "adapter_version": "2"
+        "adapter_version": "3"
       },
       {
         "id": "metrics",
@@ -46,7 +46,7 @@
           "output": "metrics",
           "permissions": []
         },
-        "adapter_version": "2"
+        "adapter_version": "3"
       },
       {
         "id": "model",
@@ -63,10 +63,10 @@
             "fitted",
             "metrics"
           ],
-          "output": "linear",
+          "output": "predictor",
           "permissions": []
         },
-        "adapter_version": "2"
+        "adapter_version": "3"
       },
       {
         "id": "revision",
@@ -77,14 +77,158 @@
         "contract": {
           "name": "save",
           "inputs": [
-            "linear"
+            "predictor"
           ],
           "output": "revision",
           "permissions": [
             "model.write"
           ]
         },
-        "adapter_version": "2"
+        "adapter_version": "3"
+      }
+    ]
+  },
+  "cross_validate": {
+    "version": 1,
+    "steps": [
+      {
+        "id": "data",
+        "operation": "sklearn.read",
+        "inputs": [],
+        "contract": {
+          "name": "read",
+          "inputs": [],
+          "output": "table",
+          "permissions": [
+            "csv.read"
+          ]
+        },
+        "adapter_version": "3"
+      },
+      {
+        "id": "selection",
+        "operation": "sklearn.select",
+        "inputs": [
+          "data"
+        ],
+        "contract": {
+          "name": "select",
+          "inputs": [
+            "table"
+          ],
+          "output": "selection",
+          "permissions": []
+        },
+        "adapter_version": "3"
+      }
+    ]
+  },
+  "search": {
+    "version": 1,
+    "steps": [
+      {
+        "id": "data",
+        "operation": "sklearn.read",
+        "inputs": [],
+        "contract": {
+          "name": "read",
+          "inputs": [],
+          "output": "table",
+          "permissions": [
+            "csv.read"
+          ]
+        },
+        "adapter_version": "3"
+      },
+      {
+        "id": "selection",
+        "operation": "sklearn.select",
+        "inputs": [
+          "data"
+        ],
+        "contract": {
+          "name": "select",
+          "inputs": [
+            "table"
+          ],
+          "output": "selection",
+          "permissions": []
+        },
+        "adapter_version": "3"
+      },
+      {
+        "id": "fit",
+        "operation": "sklearn.refit",
+        "inputs": [
+          "data",
+          "selection"
+        ],
+        "contract": {
+          "name": "refit",
+          "inputs": [
+            "table",
+            "selection"
+          ],
+          "output": "fitted",
+          "permissions": []
+        },
+        "adapter_version": "3"
+      },
+      {
+        "id": "metrics",
+        "operation": "sklearn.evaluate",
+        "inputs": [
+          "fit"
+        ],
+        "contract": {
+          "name": "evaluate",
+          "inputs": [
+            "fitted"
+          ],
+          "output": "metrics",
+          "permissions": []
+        },
+        "adapter_version": "3"
+      },
+      {
+        "id": "model",
+        "operation": "sklearn.encode_selected",
+        "inputs": [
+          "data",
+          "fit",
+          "metrics",
+          "selection"
+        ],
+        "contract": {
+          "name": "encode_selected",
+          "inputs": [
+            "table",
+            "fitted",
+            "metrics",
+            "selection"
+          ],
+          "output": "predictor",
+          "permissions": []
+        },
+        "adapter_version": "3"
+      },
+      {
+        "id": "revision",
+        "operation": "store.save",
+        "inputs": [
+          "model"
+        ],
+        "contract": {
+          "name": "save",
+          "inputs": [
+            "predictor"
+          ],
+          "output": "revision",
+          "permissions": [
+            "model.write"
+          ]
+        },
+        "adapter_version": "3"
       }
     ]
   },
@@ -103,7 +247,7 @@
             "model.read"
           ]
         },
-        "adapter_version": "2"
+        "adapter_version": "3"
       },
       {
         "id": "app",
@@ -121,7 +265,7 @@
             "sqlite.write"
           ]
         },
-        "adapter_version": "2"
+        "adapter_version": "3"
       }
     ]
   }

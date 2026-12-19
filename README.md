@@ -1,8 +1,8 @@
-# Forge AI ∞ • 0.2.0
+# Forge AI ∞ • 0.3.0
 
 Train a local CSV classifier or regressor, build a SQLite API, or mount the saved model and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
 
-Version 0.2.0 extends the original three workflows with mixed tabular data, missing features and regression. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
+Version 0.3.0 adds optional cross-validation, model selection and hyperparameter tuning to the existing tabular workflows. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
 
 ## First run
 
@@ -19,7 +19,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -m forgeai serve --name ProjectManager --crud projects --model trained_model
 ```
 
-The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.2.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
+The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.3.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
 
 With the service running, open another PowerShell window.
 
@@ -33,6 +33,57 @@ Invoke-RestMethod "$base/predict" -Method Post -ContentType application/json -Bo
 ```
 
 Stop with Ctrl+C. Restart the same service from the same directory to retrieve saved projects. Use `/openapi.json` for the complete route contract. No browser assets are fetched.
+
+## Compare and tune models
+
+Ordinary `train()` still fits once. To choose between model families, pass `model="auto"`. The following example scores six candidates in three folds, refits the winner on the entire development set and evaluates once on the reserved holdout.
+
+```python
+from forgeai import ML
+
+model = ML("examples/devices.csv", target="state", name="device")
+model.train(cv=3, model="auto", tune=True, max_trials=6)
+print(model.selection["best_model"], model.selection["best_params"])
+print(model.evaluate())
+```
+
+To see fold scores without publishing a model or scoring the holdout, run `model.cross_validate(cv=5)`. This call compares the default estimator unless given search options. It returns a report and leaves any existing trained model unchanged. To compare only the two default family settings, use `model.cross_validate(cv=3, model="auto")`.
+
+The CLI offers the same controls. These commands train under a separate name so your original trained_model remains current.
+
+```powershell
+& $py -m forgeai cross-validate examples/devices.csv --target state --cv 5
+& $py -m forgeai train examples/devices.csv --target state --name device --model auto --tune --cv 3 --max-trials 6
+& $py -m forgeai inspect --model device
+& $py -m forgeai test --model device --crud projects
+& $py -m forgeai export native-device --model device --crud projects
+```
+
+### Customize the search
+
+```python
+from forgeai import ML
+
+housing = ML("examples/housing.csv", target="price", task="regression", name="selected")
+housing.train(cv=4, model="auto", scoring="mae",
+              grid={"ridge": [0.1, 1, 10], "tree": [3, 6, 9]})
+print(housing.selection["trials"])
+print(housing.evaluate())
+```
+
+| Task | Linear family and tuning order | Tree tuning order | Scoring |
+|---|---|---|---|
+| Classification | logistic, C = 1, 0.1, 10 | max_depth = 4, 2, 8 | Maximize macro_f1 by default or accuracy |
+| Regression | ridge, alpha = 1, 0.1, 10 | max_depth = 4, 2, 8 | Minimize rmse by default or mae |
+
+- Select a single family with `model="logistic"`, `"ridge"` or `"tree"`. The default family is the task's linear model. Tuning is optional. A custom grid enables tuning and sets parameter lists for named families. An omitted family in an automatic search uses the built-in tuning list. The CLI accepts the same object as JSON in `--grid`.
+- CV defaults to 3 folds during search and accepts 2–10. Classification requires at least that many distinct feature vectors per class **after** holding out the test set. Regression needs at least two distinct vectors left for training in each fold. If a fold lacks usable observations for a feature, fix the input data or change the split.
+- The default trial cap is 6, maximum 12. Automatic comparison requires at least 2 trials. The search alternates linear then tree values until it reaches the cap or exhausts the grid. Each list accepts 1–12 distinct values. Use 1e-6 through 1e6 for C or alpha and integer depths 1 through 10. Maximum cost is 120 CV estimator fits plus one final refit for training. A trial cap does not limit elapsed time.
+- The report records every candidate, fold scores, unweighted mean, population standard deviation, validation row counts and winner. Exact ties favor the first candidate. `best_score` is the winning mean CV score. Use `evaluate()` for separate final holdout metrics. A winning CV score can be optimistic, especially after multiple comparisons. Avoid repeatedly selecting models based on the holdout.
+- Each fold fits imputation, scaling and one-hot levels only on its training rows. Duplicate vectors stay together. The splitter assumes independent groups and is unsuitable for time-ordered data or related entities with differing features.
+- In training commands `--model` names an estimator family and `--name` names the stored model. In inspect, serve, test and export, `--model` selects that stored name. Use a fresh export directory each time.
+
+[Selection example](examples/selection.py) · [Custom regression grid](examples/tuning.py) · [Results and costs](benchmarks/README.md)
 
 ## Regression and mixed inputs
 
@@ -71,7 +122,7 @@ The regression response contains a numeric `prediction`. Evaluation returns MAE 
 - Empty CSV fields and the case-insensitive markers `?`, `NA`, `N/A`, `NaN`, `null` indicate missing values. These tokens are reserved. Missing targets and features entirely absent from training fail with an error.
 - A training median fills each missing number before scaling. A training mode fills each missing category before one-hot encoding. Unknown categories set all indicators for that field to zero.
 - Always supply every feature name. Use Python `None` or JSON `null` for missing feature values. Use strings for categories and finite numbers for numeric values. GET /schema reports the task, feature names, category columns, null support and class labels. The native pipeline takes rows in CSV feature order with missing entries represented by `None`.
-- New training writes `forge-linear-v2` snapshots. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
+- Ordinary training still writes `forge-linear-v2` snapshots. Training with CV writes `forge-tabular-v3` with a search report and the fitted linear parameters or tree. Version 0.3.0 reads both older formats. Older releases cannot load v3 snapshots. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
 
 See [mixed classification](examples/mixed.py) and [regression with a project API](examples/regression.py).
 
@@ -153,6 +204,6 @@ Training measures holdout scores, saves a revision under `.forge/models/<name>/<
 ## Limits and evidence
 
 - Use UTF-8 CSV with distinct printable headers and 1–256 features. The reader accepts up to 100,000 rows, 2 million input cells and at most 32 MiB. Each categorical column supports up to 256 training values. Dense output is bounded to 2,048 columns and 4 million cells per batch.
-- Classification uses logistic regression with 2–64 string classes and at least two distinct feature vectors per class. Each side of the split has at least one group per class. Regression uses ridge with at least four distinct vectors and at least two groups on each side. Identical vectors stay together, including repeated regression observations. Conflicting class labels and direct target copies fail validation.
-- The random split does not protect against repeated entities or temporal leakage. Assess whether it suits your data. The current release does not include cloud deployment, distributed jobs, automatic model search or Studio.
+- Default classification uses logistic regression with 2–64 string classes and at least two distinct feature vectors per class. Each side of the split has at least one group per class. Default regression uses ridge with at least four distinct vectors and at least two groups on each side. Identical vectors stay together, including repeated regression observations. Conflicting class labels and direct target copies fail validation.
+- The random split does not protect against repeated entities or temporal leakage. Assess whether it suits your data. The current release does not include cloud deployment, distributed jobs, distributed hyperparameter search or Studio.
 - [Architecture, adapter extension and research](docs/engineering.md) · [Example IR](examples/workflows.json) · [Measured results](benchmarks/README.md) · [Release checks and backlog](docs/release.md) · [Security](SECURITY.md) · [Release history](CHANGELOG.md)

@@ -7,15 +7,19 @@ def _sklearn():
     def read(ctx):
         return training.read_csv(ctx.path, ctx.target, ctx.settings.csv_limit, ctx.task, ctx.categorical)
 
-    def train(ctx, table):
+    def select(ctx, table):
         s = ctx.settings
-        return training.fit(table, s.seed, s.test_size, s.max_workers)
+        return training.cross_validate(table, s.seed, s.test_size, s.max_workers, **ctx.options)
 
-    def encode(ctx, table, fitted, scores):
-        return training.make_artifact(table, fitted, scores, ctx.settings.seed, ctx.settings.test_size)
+    def train(ctx, table, selection=None):
+        s = ctx.settings
+        return training.fit(table, s.seed, s.test_size, s.max_workers, selection)
+
+    def encode(ctx, table, fitted, scores, selection=None):
+        return training.make_artifact(table, fitted, scores, ctx.settings.seed, ctx.settings.test_size, selection)
 
     return {"read": read, "fit": train, "evaluate": lambda ctx, fit: training.evaluate(fit),
-            "encode": encode}
+            "encode": encode, "select": select, "refit": train, "encode_selected": encode}
 
 
 def _storage():
@@ -36,18 +40,21 @@ def _web():
 
 def builtins() -> Registry:
     registry = Registry()
-    registry.register(Adapter("sklearn", "2", (
+    registry.register(Adapter("sklearn", "3", (
         Operation("read", (), "table", ("csv.read",)),
+        Operation("select", ("table",), "selection"),
+        Operation("refit", ("table", "selection"), "fitted"),
+        Operation("encode_selected", ("table", "fitted", "metrics", "selection"), "predictor"),
         Operation("fit", ("table",), "fitted"),
         Operation("evaluate", ("fitted",), "metrics"),
-        Operation("encode", ("table", "fitted", "metrics"), "linear"),
+        Operation("encode", ("table", "fitted", "metrics"), "predictor"),
     ), ("numpy>=1.24,<3", "scikit-learn>=1.6,<2", "threadpoolctl>=3.5,<4"),
-        "CPU, in-memory, bounded CSV", "Tabular logistic classification and ridge regression", _sklearn), trusted=True)
-    registry.register(Adapter("store", "2", (
-        Operation("save", ("linear",), "revision", ("model.write",)),
+        "CPU, in-memory, bounded CSV", "Logistic, ridge and bounded decision trees", _sklearn), trusted=True)
+    registry.register(Adapter("store", "3", (
+        Operation("save", ("predictor",), "revision", ("model.write",)),
         Operation("load", (), "snapshot", ("model.read",)),
     ), (), "Local filesystem", "4 MiB JSON revisions, trusted root", _storage), trusted=True)
-    registry.register(Adapter("fastapi", "2", (
+    registry.register(Adapter("fastapi", "3", (
         Operation("crud", (), "asgi", ("sqlite.write",)),
         Operation("prediction", ("snapshot",), "asgi"),
         Operation("combined", ("snapshot",), "asgi", ("sqlite.write",)),

@@ -1,5 +1,12 @@
 # Release history
 
+## 0.3.0 · Local preview
+
+- Added read-only cross-validation, optional automatic selection and deterministic bounded tuning for classification and regression. The original train call still performs one fit.
+- Added depth-limited decision trees and v3 data-only snapshots carrying the full selection report. Retained read, serve and export support for prior model formats.
+- Added CLI cross-validate, training controls, inspectable fold results, selected estimator metadata and independent trainer and service exports.
+- Extended performance comparisons with a scikit-learn grid-search reference and a synthetic multiclass task.
+
 ## 0.2.0 · 2026-12-19 · Local preview
 
 - Added explicit ridge regression with MAE, RMSE and R² through training, CLI, HTTP and standalone exports.

@@ -1,4 +1,4 @@
-"""Standalone, train-only preprocessing and linear models for tabular CSV data."""
+"""Standalone, train-only preprocessing and model selection for tabular CSV data."""
 import csv
 import hashlib
 import io
@@ -16,10 +16,16 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error, r2_score, root_mean_squared_error
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import KFold, StratifiedKFold, train_test_split
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from threadpoolctl import threadpool_limits
+
+if __package__:
+    from .search_space import DEFAULTS, plan, summarize
+else:  # Standalone export
+    from search_space import DEFAULTS, plan, summarize
 
 MISSING = {"", "?", "na", "n/a", "nan", "null"}
 
@@ -223,14 +229,87 @@ class TabularPreprocessor(TransformerMixin, BaseEstimator):
         return dict(fill=fills, categories=categories, mean=means, scale=scales)
 
 
-def fit(data, seed, test_size, max_workers):
-    x_train, y_train, x_test, y_test = split(data, seed, test_size)
-    if data.task == "regression":
-        if len(set(y_train)) < 2:
-            raise ValueError("Regression training targets are constant. Review the target or split.")
-        estimator = Ridge(alpha=1.0, solver="lsqr", tol=1e-9)
+def estimator_for(task, seed, family, params):
+    if family == "tree":
+        cls = DecisionTreeClassifier if task == "classification" else DecisionTreeRegressor
+        return cls(random_state=seed, **params)
+    if family == "ridge":
+        return Ridge(solver="lsqr", tol=1e-9, **params)
+    if family == "logistic":
+        return LogisticRegression(max_iter=1000, random_state=seed, **params)
+    raise ValueError("Unsupported model family.")
+
+
+def fold_indices(x, y, task, cv, seed):
+    """Split distinct vectors, then restore every observation in its assigned fold."""
+    grouped = {}
+    for i, vector in enumerate(x):
+        grouped.setdefault(vector, []).append(i)
+    groups = list(grouped.values())
+    if task == "classification":
+        labels = [y[indices[0]] for indices in groups]
+        if min(Counter(labels).values()) < cv:
+            raise ValueError(f"Need at least {cv} distinct training vectors per class after holdout. Reduce cv.")
+        splitter = StratifiedKFold(cv, shuffle=True, random_state=seed).split(range(len(groups)), labels)
     else:
-        estimator = LogisticRegression(max_iter=1000, random_state=seed)
+        if len(groups) < cv or len(groups) - math.ceil(len(groups) / cv) < 2:
+            raise ValueError("Insufficient distinct training vectors for regression folds. Adjust cv or add data.")
+        splitter = KFold(cv, shuffle=True, random_state=seed).split(range(len(groups)))
+
+    def expand(indices):
+        return [i for group in indices for i in groups[group]]
+
+    for train, validation in splitter:
+        yield expand(train), expand(validation)
+
+
+def score_fold(metric, actual, predicted):
+    if metric == "macro_f1":
+        return float(f1_score(actual, predicted, average="macro"))
+    function = {"accuracy": accuracy_score, "mae": mean_absolute_error,
+                "rmse": root_mean_squared_error}[metric]
+    return float(function(actual, predicted))
+
+
+def cross_validate(data, seed, test_size, max_workers, **options):
+    """Search only the development rows. The outer holdout is never scored here."""
+    options, candidates = plan(data.task, **options)
+    x, y, _, _ = split(data, seed, test_size)
+    scores = [[] for _ in candidates]
+    sizes = []
+    folds = fold_indices(x, y, data.task, options["cv"], seed)
+    with threadpool_limits(limits=max_workers), warnings.catch_warnings():
+        warnings.simplefilter("error", ConvergenceWarning)
+        for fold, (train, validation) in enumerate(folds, start=1):
+            y_train = [y[i] for i in train]
+            y_valid = [y[i] for i in validation]
+            if data.task == "regression" and len(set(y_train)) < 2:
+                raise ValueError(f"Fold {fold} has constant training targets. Review data or change cv.")
+            # All candidates share this fold's fitted transformation, never another fold's.
+            prep = TabularPreprocessor(data.names, data.categorical)
+            try:
+                x_train = prep.fit_transform([x[i] for i in train])
+                x_valid = prep.transform([x[i] for i in validation])
+            except ValueError as exc:
+                raise ValueError(f"Fold {fold}: {exc}") from exc
+            sizes.append(len(validation))
+            for trial, candidate in enumerate(candidates):
+                estimator = estimator_for(data.task, seed, candidate["model"], candidate["params"])
+                try:
+                    estimator.fit(x_train, y_train)
+                    scores[trial].append(score_fold(options["scoring"], y_valid, estimator.predict(x_valid)))
+                except (ValueError, ConvergenceWarning, ArithmeticError) as exc:
+                    raise ValueError(f"Fold {fold}, {candidate}: {exc}. Check scales or narrow the grid.") from exc
+    return summarize(options, candidates, scores, sizes)
+
+
+def fit(data, seed, test_size, max_workers, selection=None):
+    x_train, y_train, x_test, y_test = split(data, seed, test_size)
+    if data.task == "regression" and len(set(y_train)) < 2:
+        raise ValueError("Regression training targets are constant. Review the target or split.")
+    family = selection["best_model"] if selection else DEFAULTS[data.task]
+    params = selection["best_params"] if selection else {}
+    estimator = estimator_for(data.task, seed, family, params)
     model = make_pipeline(TabularPreprocessor(data.names, data.categorical), estimator)
     with threadpool_limits(limits=max_workers), warnings.catch_warnings():
         warnings.simplefilter("error", ConvergenceWarning)
@@ -245,7 +324,7 @@ def evaluate(fitted):
     model, x, y, n_train = fitted
     predictions = model.predict(x)
     result = dict(train_rows=n_train, test_rows=len(y))
-    if isinstance(model[-1], Ridge):
+    if isinstance(model[-1], (Ridge, DecisionTreeRegressor)):
         result.update(mae=float(mean_absolute_error(y, predictions)),
                       rmse=float(root_mean_squared_error(y, predictions)),
                       r2=float(r2_score(y, predictions)) if len(set(y)) > 1 else None)
@@ -255,11 +334,33 @@ def evaluate(fitted):
     return result
 
 
-def make_artifact(data, fitted, metrics, seed, test_size):
+def tree_nodes(estimator):
+    """Export only routing and leaf outputs, without fitted Python objects."""
+    tree = estimator.tree_
+    nodes = []
+    for i in range(tree.node_count):
+        if tree.children_left[i] == -1:
+            value = tree.value[i, 0]
+            result = (str(estimator.classes_[np.argmax(value)]) if hasattr(estimator, "classes_")
+                      else float(value[0]))
+            nodes.append({"value": result})
+        else:
+            nodes.append(dict(feature=int(tree.feature[i]), threshold=float(tree.threshold[i]),
+                              left=int(tree.children_left[i]), right=int(tree.children_right[i])))
+    return nodes
+
+
+def make_artifact(data, fitted, metrics, seed, test_size, selection=None):
     prep, estimator = fitted[0]
-    return dict(format="forge-linear-v2", task=data.task, features=data.names,
-                declared_categories=list(data.categorical), dataset_sha256=data.digest,
-                sklearn=sklearn.__version__, seed=seed, test_size=test_size, metrics=metrics,
-                classes=estimator.classes_.tolist() if data.task == "classification" else [],
-                weights=np.atleast_2d(estimator.coef_).tolist(),
-                intercept=np.atleast_1d(estimator.intercept_).tolist(), **prep.snapshot())
+    doc = dict(format="forge-linear-v2", task=data.task, features=data.names,
+               declared_categories=list(data.categorical), dataset_sha256=data.digest,
+               sklearn=sklearn.__version__, seed=seed, test_size=test_size, metrics=metrics,
+               classes=estimator.classes_.tolist() if data.task == "classification" else [], **prep.snapshot())
+    if selection is not None:
+        doc.update(format="forge-tabular-v3", selection=selection)
+    if isinstance(estimator, (DecisionTreeClassifier, DecisionTreeRegressor)):
+        doc["tree"] = tree_nodes(estimator)
+    else:
+        doc.update(weights=np.atleast_2d(estimator.coef_).tolist(),
+                   intercept=np.atleast_1d(estimator.intercept_).tolist())
+    return doc

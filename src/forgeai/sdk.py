@@ -1,4 +1,5 @@
 """Builders for the first three Forge workflows."""
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +9,7 @@ from .adapters import builtins
 from .config import Settings, configure, current, identifier
 from .engine import Runtime, Step, Workflow
 from .portable import predict
+from .search_space import plan
 
 TRAIN = Workflow((
     Step("data", "sklearn.read"),
@@ -16,6 +18,26 @@ TRAIN = Workflow((
     Step("model", "sklearn.encode", ("data", "fit", "metrics")),
     Step("revision", "store.save", ("model",)),
 ))
+
+
+VALIDATE = Workflow((TRAIN.steps[0], Step("selection", "sklearn.select", ("data",))))
+SEARCH = Workflow((*VALIDATE.steps,
+    Step("fit", "sklearn.refit", ("data", "selection")),
+    TRAIN.steps[2],
+    Step("model", "sklearn.encode_selected", ("data", "fit", "metrics", "selection")),
+    TRAIN.steps[4],
+))
+
+
+@dataclass(frozen=True)
+class SearchContext:
+    path: Path
+    target: str
+    task: str
+    categorical: tuple[str, ...]
+    settings: Settings
+    name: str
+    options: dict
 
 
 class ML:
@@ -39,8 +61,29 @@ class ML:
         self._document = None
         self._native = None
 
-    def train(self) -> Self:
-        result = self.runtime.run(self.workflow, self)
+    def _search(self, workflow, cv, model, tune, scoring, max_trials, grid):
+        options, _ = plan(self.task, cv=cv, model=model, tune=tune, scoring=scoring,
+                          max_trials=max_trials, grid=grid)
+        ctx = SearchContext(self.path, self.target, self.task, self.categorical,
+                            self.settings, self.name, options)
+        result = self.runtime.run(workflow, ctx)
+        self.workflow = workflow
+        return result
+
+    def cross_validate(self, cv: int = 3, *, model: str = "default", tune: bool = False,
+                       scoring: str | None = None, max_trials: int = 6, grid: dict | None = None) -> dict:
+        """Compare on development folds without refitting, writing or replacing a model."""
+        return self._search(VALIDATE, cv, model, tune, scoring, max_trials, grid)["selection"]
+
+    def train(self, *, cv: int | None = None, model: str = "default", tune: bool = False,
+              scoring: str | None = None, max_trials: int = 6, grid: dict | None = None) -> Self:
+        """Opt into CV with cv, model, tune, scoring or a grid. Default training remains one fit."""
+        if (cv is None and model == "default" and tune is False and scoring is None
+                and grid is None and type(max_trials) is int and max_trials == 6):
+            result = self.runtime.run(TRAIN, self)
+            self.workflow = TRAIN
+        else:
+            result = self._search(SEARCH, 3 if cv is None else cv, model, tune, scoring, max_trials, grid)
         self._native = result["fit"][0]
         self._document = result["model"]
         self.revision = result["revision"]
@@ -55,6 +98,11 @@ class ML:
     def native(self):
         self._trained()
         return self._native
+
+    @property
+    def selection(self) -> dict | None:
+        """Copy of the most recently trained model's CV report, if requested."""
+        return deepcopy(self._trained().get("selection"))
 
     def evaluate(self) -> dict:
         """Return the held-out metrics measured during the last successful train()."""

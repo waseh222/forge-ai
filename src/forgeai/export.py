@@ -28,7 +28,10 @@ def export_training(directory, target, settings, model):
                   seed=model["seed"], test_size=model["test_size"],
                   byte_limit=settings.csv_limit, max_workers=settings.max_workers,
                   expected_metrics=model["metrics"], dataset_sha256=model["dataset_sha256"])
-    return _emit(directory, "sklearn", ["training.py"], config, {
+    if "selection" in model:
+        config["search"] = model["selection"]["options"]
+        config["expected_winner"] = [model["selection"]["best_model"], model["selection"]["best_params"]]
+    return _emit(directory, "sklearn", ["training.py", "search_space.py"], config, {
         "train.py": TRAIN_SCRIPT, "test_train.py": TRAIN_TEST,
         "README.md": """# Native tabular training recipe
 
@@ -38,6 +41,8 @@ Use Python 3.11+ in a fresh virtual environment in this directory. Run
 Run `python train.py path/to/data.csv` to print a new model as JSON.
 The source CSV stays with you. The configuration contains its hash and the target name.
 Use the original task and column types. Missing inputs use training medians or modes.
+When config.json contains search, training repeats the bounded fold comparison on development
+rows before refitting and evaluating once on the holdout. The test checks the winning specification.
 The fit function in training.py returns the fitted
 scikit-learn pipeline as its first result. No Forge installation is required.
 """ })
@@ -61,7 +66,7 @@ to a long random printable ASCII value without spaces and send Authorization: Be
 The model, if included, contains learned parameters. Treat the entire directory as private.
 """}
     if loaded:
-        sources.append("portable.py")
+        sources.extend(["portable.py", "search_space.py"])
         files["model.json"] = json.dumps(loaded[0], sort_keys=True, allow_nan=False, indent=2)
     config = dict(title=title, resources=resources, revision=loaded[1] if loaded else None)
     return _emit(directory, "fastapi", sources, config, files)
@@ -72,7 +77,7 @@ import json
 import sys
 from pathlib import Path
 
-from training import evaluate, fit, make_artifact, read_csv
+from training import cross_validate, evaluate, fit, make_artifact, read_csv
 
 settings = json.loads(Path(__file__).with_name("config.json").read_text(encoding="utf-8"))
 
@@ -81,8 +86,11 @@ def train(csv_path):
     data = read_csv(csv_path, settings["target"], settings["byte_limit"],
                     settings["task"], settings["categorical"])
     seed, fraction = settings["seed"], settings["test_size"]
-    fitted = fit(data, seed, fraction, settings["max_workers"])
-    return make_artifact(data, fitted, evaluate(fitted), seed, fraction)
+    selection = None
+    if "search" in settings:
+        selection = cross_validate(data, seed, fraction, settings["max_workers"], **settings["search"])
+    fitted = fit(data, seed, fraction, settings["max_workers"], selection)
+    return make_artifact(data, fitted, evaluate(fitted), seed, fraction, selection)
 
 
 if __name__ == "__main__":
@@ -97,6 +105,11 @@ if __name__ == "__main__":
     result = train(sys.argv[1])
     if result["dataset_sha256"] != settings["dataset_sha256"]:
         raise SystemExit("Input CSV changed. Use the original bytes.")
+    if "expected_winner" in settings:
+        winner = result["selection"]
+        if [winner["best_model"], winner["best_params"]] != settings["expected_winner"]:
+            raise SystemExit("Selected model changed. Check versions and search settings.")
+
     def agrees(key, value):
         actual = result["metrics"][key]
         if actual is None or value is None:

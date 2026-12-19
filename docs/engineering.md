@@ -1,5 +1,17 @@
 # Engineering notes
 
+## Version 0.3.0 · Cross-validation and bounded search
+
+**ADR 008 · Protect the final evaluation.** Retain the outer split from version 0.2.0. Use shuffled KFold on distinct development vectors for regression and StratifiedKFold on distinct vectors per class for classification. Expand groups to restore repeated observations. Every development row receives exactly one validation assignment. Fold means have equal weight even when repeated observations create unequal sizes. This follows the separation of model selection and final evaluation in [scikit-learn's cross-validation guide](https://scikit-learn.org/stable/modules/cross_validation.html). We use one fixed outer holdout. For an assessment of the selection procedure across multiple outer samples, [nested CV](https://scikit-learn.org/stable/auto_examples/model_selection/plot_nested_cross_validation_iris.html) is a future option.
+
+**ADR 009 · Keep trial costs inspectable.** Every candidate sees the same validation inputs. Each fold fits a fresh transformer and reuses its output across candidate models. A future search over preprocessing parameters would require separate fits for each preprocessing configuration. Search stops on any failed fold before publishing a revision. See the read-only and refitting graphs in [workflows.json](../examples/workflows.json).
+
+The [grid-search guide](https://scikit-learn.org/stable/modules/grid_search.html) informed the parameter grids. We use GridSearchCV as a benchmark reference. Runtime selection uses an explicit loop to share a fold transform without persistent caching. The standard deviation describes the dispersion of fold scores. It is not a confidence interval.
+
+**ADR 010 · Keep tree inference portable.** A [classification tree](https://scikit-learn.org/stable/modules/generated/sklearn.tree.DecisionTreeClassifier.html) or [regression tree](https://scikit-learn.org/stable/modules/generated/sklearn.tree.DecisionTreeRegressor.html) provides a nonlinear comparison with bounded depth. Version 3 stores fitted thresholds, feature indices, child indices and leaf outputs. Inference casts the transformed row to float32 before branching. The loader validates depth, reachability, indices, leaf types and report arithmetic. The training data and independent reruns are still needed to substantiate reported scores.
+
+Ordinary training uses the unchanged v2 model format. CV-enabled training uses v3 even for a linear winner so the report is bound to the saved model. A read-only run returns a report without publishing. Service exports copy validated model bytes. Trainer exports include the normalized search options and repeat the comparison. No new runtime dependency was added.
+
 ## Version 0.2.0 · Tabular extension
 
 **ADR 005 · Explicit task and train-only feature handling.** Classification remains the default to preserve string class predictions, including integer-coded labels. Regression requires an explicit task. A heuristic based on the number of unique targets would be ambiguous for small datasets. The graph still has five training steps. The table carries the task and requested categorical columns. The version 2 adapters accept the new linear snapshot.

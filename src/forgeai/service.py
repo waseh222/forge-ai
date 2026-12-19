@@ -91,7 +91,7 @@ def build_service(title, resources, database, model=None, predict=None):
     if token is not None and (len(token) < 24 or not token.isascii() or not token.isprintable()
                               or any(c.isspace() for c in token)):
         raise ValueError("Set FORGE_TOKEN to at least 24 visible ASCII characters without spaces.")
-    app = FastAPI(title=title, version="0.2.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title=title, version="0.3.0", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.exception_handler(RequestValidationError)
@@ -135,6 +135,8 @@ def build_service(title, resources, database, model=None, predict=None):
         def schema():
             return {"features": model["features"], "classes": model["classes"],
                     "task": model.get("task", "classification"), "nullable": "fill" in model,
+                    "estimator": model.get("selection", {}).get("best_model",
+                        "ridge" if model.get("task") == "regression" else "logistic"),
                     "categorical": [k for k in model["features"] if k in model.get("categories", {})]}
 
         @app.post("/predict")

@@ -1,9 +1,16 @@
-"""Data-only linear inference. No third-party imports or object deserialization."""
+"""Data-only tabular inference. No third-party imports or object deserialization."""
 import hashlib
 import json
 import math
 import re
+import struct
 from pathlib import Path
+
+
+if __package__:
+    from .search_space import verify_report
+else:  # Standalone export
+    from search_space import verify_report
 
 
 def number(value):
@@ -26,7 +33,7 @@ def dimensions(doc):
         if any(k in doc for k in ("task", "categories", "fill", "declared_categories")):
             raise ValueError
         return len(keys), len(keys)
-    if doc["format"] != "forge-linear-v2" or doc["task"] not in ("classification", "regression"):
+    if doc["format"] not in ("forge-linear-v2", "forge-tabular-v3") or doc["task"] not in ("classification", "regression"):
         raise ValueError
     categories, fills = doc["categories"], doc["fill"]
     if not isinstance(categories, dict) or not isinstance(fills, dict) or fills.keys() != set(keys):
@@ -48,6 +55,39 @@ def dimensions(doc):
     if width > 2048:
         raise ValueError
     return numeric, width
+
+
+def validate_tree(doc, width):
+    nodes = doc["tree"]
+    max_depth = doc["selection"]["best_params"]["max_depth"]
+    if not isinstance(nodes, list) or not 1 <= len(nodes) <= 2 ** (max_depth + 1) - 1:
+        raise ValueError
+    seen = set()
+    pending = [(0, 0)]
+    while pending:
+        index, depth = pending.pop()
+        if (type(index) is not int or not 0 <= index < len(nodes)
+                or index in seen or depth > max_depth):
+            raise ValueError
+        seen.add(index)
+        node = nodes[index]
+        if not isinstance(node, dict):
+            raise ValueError
+        if set(node) == {"value"}:
+            value = node["value"]
+            if doc["task"] == "classification":
+                if value not in doc["classes"]:
+                    raise ValueError
+            elif not number(value):
+                raise ValueError
+        else:
+            if (set(node) != {"feature", "threshold", "left", "right"}
+                    or type(node["feature"]) is not int or not 0 <= node["feature"] < width
+                    or not number(node["threshold"])):
+                raise ValueError
+            pending.extend([(node["left"], depth + 1), (node["right"], depth + 1)])
+    if len(seen) != len(nodes) or "weights" in doc or "intercept" in doc:
+        raise ValueError
 
 
 def validate(doc: dict) -> dict:
@@ -74,7 +114,17 @@ def validate(doc: dict) -> dict:
                 if not number(metrics[key]) or not 0 <= metrics[key] <= 1:
                     raise ValueError
         if (not vector(doc["scale"], numeric) or any(v <= 0 for v in doc["scale"])
-                or not vector(doc["mean"], numeric) or not vector(doc["intercept"], height)
+                or not vector(doc["mean"], numeric)):
+            raise ValueError
+        tree = False
+        if doc["format"] == "forge-tabular-v3":
+            verify_report(doc["task"], doc["selection"], metrics["train_rows"])
+            tree = doc["selection"]["best_model"] == "tree"
+        elif "selection" in doc:
+            raise ValueError
+        if tree:
+            validate_tree(doc, width)
+        elif ("tree" in doc or not vector(doc["intercept"], height)
                 or not isinstance(doc["weights"], list) or len(doc["weights"]) != height
                 or not all(vector(row, width) for row in doc["weights"])):
             raise ValueError
@@ -83,8 +133,8 @@ def validate(doc: dict) -> dict:
         for key in ("train_rows", "test_rows"):
             if type(metrics[key]) is not int or metrics[key] < minimum:
                 raise ValueError
-    except (TypeError, KeyError, ValueError) as exc:
-        raise ValueError("Invalid linear model schema. Restore a verified revision or retrain.") from exc
+    except (TypeError, KeyError, ValueError, OverflowError, IndexError) as exc:
+        raise ValueError("Invalid tabular model schema. Restore a verified revision or retrain.") from exc
     return doc
 
 
@@ -122,6 +172,22 @@ def predict(doc, features: dict) -> str | float:
             j = len(numeric)
             numeric.append((value - doc["mean"][j]) / doc["scale"][j])
     x = numeric + indicators
+    if "tree" in doc:
+        # sklearn routes on float32 inputs against double-precision thresholds.
+        try:
+            cast = struct.Struct(f"{len(x)}f")
+            row = cast.unpack(cast.pack(*x))
+        except (OverflowError, struct.error) as exc:
+            raise ValueError("Tree inputs exceed the float32 range.") from exc
+        if not all(map(math.isfinite, row)):
+            raise ValueError("Tree inputs exceed the float32 range.")
+        node = doc["tree"][0]
+        for _ in range(11):
+            if "value" in node:
+                return node["value"]
+            side = "left" if row[node["feature"]] <= node["threshold"] else "right"
+            node = doc["tree"][node[side]]
+        raise ValueError("Invalid tree depth.")
     scores = [b + sum(v * w for v, w in zip(x, row))
               for b, row in zip(doc["intercept"], doc["weights"])]
     if not all(map(math.isfinite, scores)):

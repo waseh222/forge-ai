@@ -1,31 +1,29 @@
-# Release gate • 0.2.0
+# Release verification • 0.3.0
 
-The acceptance criteria extend the [previous release](v0.1.0-release.md). The three original Python workflows, API routes, CLI and v1 snapshot reader must keep working. A regression fit must produce numerical predictions and independently verifiable held-out errors. A category absent during fitting and a missing input must work through both standalone exports and the live service.
+The local wheel passed **114 tests** on Windows with Python 3.11.9. The [full test log](test-results.txt) covers all 76 existing tests and 38 new ones. The package was installed offline into a workspace virtual environment using the tested dependency constraints and existing system packages. The console command reported version 0.3.0 and the dependency check found no issues. A fully clean network install and other operating systems remain untested.
 
-| Gate | Verification |
+## Acceptance checks
+
+| Requirement | Evidence |
 |---|---|
-| Existing workflows | The original 43 tests ran unchanged. New training on the original data matched all 96 legacy predictions and both holdout metrics. The pinned v1 snapshot also re-exported with identical bytes. |
-| Leakage and preprocessing | [Tabular tests](../tests/test_tabular.py) perturb holdout values and categories, verify unchanged training statistics and coefficients, check unknown categories, repeated inputs, bound checks, missing markers and all-missing columns. |
-| Regression | Compare all 320 numeric and mixed regression predictions with the fitted scikit-learn pipelines. Recompute MAE, RMSE and R² from independent formulas. A separate constant-holdout test checks JSON null. |
-| Service and exports | [Integration tests](../tests/test_v2_services.py) cover nullable POST bodies, incorrect field types, unknown categories, forced string codes, command-line inspection, HTTP regression on loopback, CLI exports and scripts run with Forge imports blocked. |
-| Performance and reproducibility | The [measurement record](../benchmarks/README.md) compares all four feature and task combinations and a SQLite cycle. Model digests match before and after the performance changes. |
+| Compare candidates on development folds | [Search tests](../tests/test_search.py) check 24 candidate score sequences with scikit-learn cross_val_score, covering macro F1, accuracy, RMSE and MAE. |
+| Keep observations isolated | Duplicate vectors stay together. A test records each preprocessing fit, checks category vocabularies and medians, and shows that changing regression holdout targets changes the final error while leaving all selection results unchanged. |
+| Bound the search | Tests cover grid validation, maximum trials, alternation, ties and incomplete training data. Failed selection leaves the current revision unchanged. |
+| Support all winning families | [Integration tests](../tests/test_search_services.py) compare portable and fitted predictions for linear and tree models across both tasks, including missing and unseen inputs, CLI selection, loopback serving and standalone exports. |
+| Preserve compatibility | The original v1 classifier and two v2 model fixtures load and export. The standard four single-fit datasets reproduce their v0.2.0 revision digests on the reference system. |
+| Measure benefits and costs | The [benchmark report](../benchmarks/README.md) includes the complete search, individual modes, original one-fit workflows, standalone export, API and SQLite timings. The five independent GridSearchCV comparisons gave the same choices and holdout results. |
 
-## Verification environment
+Two independent trainer exports retrained and verified their chosen specification, dataset hash and holdout scores. Their matching FastAPI exports each passed ten checks including CRUD and prediction. The local socket checks were run outside the network-restricted sandbox because the Windows event loop requires a socket pair.
 
-Windows, CPython 3.11.9, single-machine CPU execution. The wheel was installed with version constraints in a workspace virtual environment inheriting system dependencies, with a local FastAPI upgrade. There was no fresh download of the entire dependency set. The [test log](test-results.txt) records the installed release suite. The test client and loopback probes ran with local socket access enabled. The earlier release artifacts were retained separately.
+## Data and decisions
 
-## Fixture and experiment register
+The new device-state example contains 180 generated rows, using i from 0 to 179. Speed is 10 plus (37i modulo 181), pressure is 23i modulo 47, and mode cycles through quiet, burst and eco. Speeds of 105 or higher give the fast state. Lower speeds give idle below pressure 23 and loaded otherwise. These axis-aligned rules intentionally favor a small decision tree. The other fixtures are documented in the [0.2.0 notes](v0.2.0-release.md) and [0.1.0 notes](v0.1.0-release.md).
 
-- **Legacy classification.** The [0.1.0 notes](v0.1.0-release.md) describe the 96-row retention fixture. The earlier test log remains [available](v0.1.0-tests.txt).
-- **Mixed classification.** The 160-row churn fixture combines months, plan, tickets and region. Its formula gives more weight to tickets and plan. Every thirteenth plan and eleventh ticket count is missing, counting from row zero.
-- **Regression.** The 160-row numeric housing fixture contains area, age and a synthetic price. The mixed fixture adds zone and style and blanks some ages and zones. Price starts at 24,000, adds 1,420 per area unit, subtracts 910 per age unit, then adds zone and style adjustments and bounded deterministic variation. It has no currency or real market interpretation.
-- **Model comparison.** All release measurements use seed 42 and a quarter holdout. Refit, export, snapshot integrity and differential checks were performed without any external model API. The hyperparameters were fixed in advance.
-- **Performance check.** The first benchmark identified file-read allocation overhead. A bounded reader and single preprocessing pass improved warm training speed while preserving artifact bytes on this machine. The original and final raw samples are retained.
+The search uses an explicit finite grid, single-process execution and the existing user-configured numerical thread limit. Settings and timings are recorded separately so machine speed does not change artifact identity. The chosen model is refit on the development portion. There is no automatic training on all rows, external publication or remote deployment.
 
-## Remaining backlog
+## Remaining work
 
-1. Validate clean installs across operating systems, Python versions and constrained-memory machines. Measure performance on larger datasets.
-2. Provide group-aware and chronological splits, broader preprocessing policies and cross-validation with per-fold fitting.
-3. Test concurrency, recovery and near-boundary predictions. Evaluate search and model-selection strategies against the fixed baselines.
-4. Address multi-user authentication and storage isolation before exposing services beyond loopback. Require separate isolation before untrusted plugins.
-5. Continue the broader roadmap through measured releases. No external deployment, hosted registry or distribution license is included.
+1. Validate across clean Python environments, larger datasets and additional operating systems.
+2. Extend splitting to user-specified entity groups and ordered time windows. Consider nested CV for measuring generalization of the selection procedure itself.
+3. Evaluate more estimator families and preprocessing search only alongside portable inference, explicit budgets and differential tests.
+4. Retain local-only service boundaries while investigating stronger authentication, audit and isolation. The broader roadmap remains future work.
