@@ -31,6 +31,8 @@ def export_training(directory, target, settings, model):
     if "selection" in model:
         config["search"] = model["selection"]["options"]
         config["expected_winner"] = [model["selection"]["best_model"], model["selection"]["best_params"]]
+    if "importance" in model:
+        config["expected_importance"] = model["importance"]
     return _emit(directory, "sklearn", ["training.py", "search_space.py"], config, {
         "train.py": TRAIN_SCRIPT, "test_train.py": TRAIN_TEST,
         "README.md": """# Native tabular training recipe
@@ -43,6 +45,7 @@ The source CSV stays with you. The configuration contains its hash and the targe
 Use the original task and column types. Missing inputs use training medians or modes.
 When config.json contains search, training repeats the bounded fold comparison on development
 rows before refitting and evaluating once on the holdout. The test checks the winning specification.
+Ensemble runs also verify feature importance grouped by the original input columns.
 The fit function in training.py returns the fitted
 scikit-learn pipeline as its first result. No Forge installation is required.
 """ })
@@ -60,6 +63,8 @@ POST a JSON object with name and optional description to a configured collection
 For prediction, GET /schema and POST a features object with all listed fields to /predict.
 Use strings for categorical columns, numbers otherwise, and null for missing values when nullable.
 Unseen categories give all-zero indicators. Regression returns a number.
+For version 4 snapshots, GET /schema/importance reports model-derived scores by input column.
+The scores describe this fitted model and do not establish causes.
 The service starts with an independent SQLite file when collections are enabled.
 Keep it on loopback. Any local process can access it unless you set FORGE_TOKEN
 to a long random printable ASCII value without spaces and send Authorization: Bearer <token>.
@@ -109,6 +114,13 @@ if __name__ == "__main__":
         winner = result["selection"]
         if [winner["best_model"], winner["best_params"]] != settings["expected_winner"]:
             raise SystemExit("Selected model changed. Check versions and search settings.")
+    if "expected_importance" in settings:
+        expected = settings["expected_importance"]
+        actual = result["importance"]
+        if (expected["method"] != actual["method"] or expected["values"].keys() != actual["values"].keys()
+                or any(not math.isclose(actual["values"][k], v, rel_tol=1e-9, abs_tol=1e-10)
+                       for k, v in expected["values"].items())):
+            raise SystemExit("Feature importance differs. Check the training configuration.")
 
     def agrees(key, value):
         actual = result["metrics"][key]

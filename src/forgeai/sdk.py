@@ -108,6 +108,32 @@ class ML:
         """Return the held-out metrics measured during the last successful train()."""
         return dict(self._trained()["metrics"])
 
+    @property
+    def importance_report(self) -> dict:
+        """Method and per-column normalized scores for the most recent successful fit."""
+        doc = self._trained()
+        if "importance" in doc:
+            return deepcopy(doc["importance"])
+        from .training import feature_summary
+        return feature_summary(self.native)
+
+    def feature_importance(self, method: str = "native", *, repeats: int = 5) -> dict[str, float]:
+        """Rank original columns using fitted parameters or held-out permutation scores."""
+        doc = self._trained()
+        from . import training
+        if method == "native":
+            values = self.importance_report["values"]
+        elif method == "permutation":
+            data = training.read_csv(self.path, self.target, self.settings.csv_limit,
+                                     doc["task"], doc["declared_categories"])
+            if data.digest != doc["dataset_sha256"]:
+                raise ValueError("CSV changed since training. Restore the original input before permutation.")
+            values = training.permutation_scores(self.native, data, doc["seed"], doc["test_size"],
+                                                  self.settings.max_workers, repeats)
+        else:
+            raise ValueError("Use method='native' or 'permutation'.")
+        return dict(sorted(values.items(), key=lambda pair: (-pair[1], pair[0])))
+
     def predict(self, features: dict) -> str | float:
         return predict(self._trained(), features)
 

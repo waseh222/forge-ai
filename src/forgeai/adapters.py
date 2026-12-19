@@ -40,7 +40,7 @@ def _web():
 
 def builtins() -> Registry:
     registry = Registry()
-    registry.register(Adapter("sklearn", "3", (
+    registry.register(Adapter("sklearn", "4", (
         Operation("read", (), "table", ("csv.read",)),
         Operation("select", ("table",), "selection"),
         Operation("refit", ("table", "selection"), "fitted"),
@@ -49,12 +49,12 @@ def builtins() -> Registry:
         Operation("evaluate", ("fitted",), "metrics"),
         Operation("encode", ("table", "fitted", "metrics"), "predictor"),
     ), ("numpy>=1.24,<3", "scikit-learn>=1.6,<2", "threadpoolctl>=3.5,<4"),
-        "CPU, in-memory, bounded CSV", "Logistic, ridge and bounded decision trees", _sklearn), trusted=True)
-    registry.register(Adapter("store", "3", (
+        "CPU, in-memory, bounded CSV", "Linear models, trees, random forests, gradient boosting and voting", _sklearn), trusted=True)
+    registry.register(Adapter("store", "4", (
         Operation("save", ("predictor",), "revision", ("model.write",)),
         Operation("load", (), "snapshot", ("model.read",)),
     ), (), "Local filesystem", "4 MiB JSON revisions, trusted root", _storage), trusted=True)
-    registry.register(Adapter("fastapi", "3", (
+    registry.register(Adapter("fastapi", "4", (
         Operation("crud", (), "asgi", ("sqlite.write",)),
         Operation("prediction", ("snapshot",), "asgi"),
         Operation("combined", ("snapshot",), "asgi", ("sqlite.write",)),

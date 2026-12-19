@@ -1,29 +1,26 @@
-# Release verification • 0.3.0
+# Release verification • 0.4.0
 
-The local wheel passed **114 tests** on Windows with Python 3.11.9. The [full test log](test-results.txt) covers all 76 existing tests and 38 new ones. The package was installed offline into a workspace virtual environment using the tested dependency constraints and existing system packages. The console command reported version 0.3.0 and the dependency check found no issues. A fully clean network install and other operating systems remain untested.
+The installed wheel passed **136 tests in 109.88 seconds** on Windows with Python 3.11.9. This includes all 114 earlier tests and 22 new cases. The [test log](test-results.txt) lists each result. The wheel was built and installed offline in a workspace virtual environment with access to existing system packages. The console reported 0.4.0 and the dependency check found no issues. Local API tests used Windows sockets outside the restricted sandbox.
 
 ## Acceptance checks
 
-| Requirement | Evidence |
+| Capability | Evidence |
 |---|---|
-| Compare candidates on development folds | [Search tests](../tests/test_search.py) check 24 candidate score sequences with scikit-learn cross_val_score, covering macro F1, accuracy, RMSE and MAE. |
-| Keep observations isolated | Duplicate vectors stay together. A test records each preprocessing fit, checks category vocabularies and medians, and shows that changing regression holdout targets changes the final error while leaving all selection results unchanged. |
-| Bound the search | Tests cover grid validation, maximum trials, alternation, ties and incomplete training data. Failed selection leaves the current revision unchanged. |
-| Support all winning families | [Integration tests](../tests/test_search_services.py) compare portable and fitted predictions for linear and tree models across both tasks, including missing and unseen inputs, CLI selection, loopback serving and standalone exports. |
-| Preserve compatibility | The original v1 classifier and two v2 model fixtures load and export. The standard four single-fit datasets reproduce their v0.2.0 revision digests on the reference system. |
-| Measure benefits and costs | The [benchmark report](../benchmarks/README.md) includes the complete search, individual modes, original one-fit workflows, standalone export, API and SQLite timings. The five independent GridSearchCV comparisons gave the same choices and holdout results. |
+| Random Forest, Gradient Boosting and voting | [Differential tests](../tests/test_ensembles.py) compare fresh estimators, probability averaging and numeric predictions across binary, multiclass and regression examples. They include all-missing and unseen-category inputs and repeated training. |
+| Feature importance | Tests independently aggregate encoded feature slices, compare holdout permutation with scikit-learn, verify repeatability and reject altered input data. Saved reports are checked when read and on native retraining. |
+| Selection and tuning | Cross-validation checks include custom grids, model budgets, both tasks and matching search results between read-only evaluation and training. The [examples](../examples/) were exercised with a ten-trial comparison and a two-setting voting regressor. |
+| Local prediction and export | [Service tests](../tests/test_ensemble_services.py) cover CLI output, token checks, API responses and independent server and trainer exports. Exported prediction runs with Forge, NumPy and scikit-learn imports blocked. |
+| Existing workflows | Earlier tests still cover v1 and v2 loading, the original training, API and project builders, persistent SQLite CRUD, mixed data, missing inputs, cross-validation and tuning. Saved v3 classifier and regressor fixtures now exercise loading and export. |
+| Performance and reproducibility | [Measured results](../benchmarks/README.md) include the reference comparisons and retained workflows. Four default and five original auto-search revisions exactly matched the previous release. |
 
-Two independent trainer exports retrained and verified their chosen specification, dataset hash and holdout scores. Their matching FastAPI exports each passed ten checks including CRUD and prediction. The local socket checks were run outside the network-restricted sandbox because the Windows event loop requires a socket pair.
+## Standalone demos
 
-## Data and decisions
+The release includes Random Forest on churn, Gradient Boosting on housing and equal-weight voting on devices. Each trainer reproduced its dataset digest, winning configuration, importance and holdout scores. Each corresponding server passed 11 checks for health, OpenAPI, project operations, feature importance, prediction and invalid input. The three exported snapshot digests, selection reports, rankings and scores match the benchmark records. Source and wheel module contents were compared before packaging.
 
-The new device-state example contains 180 generated rows, using i from 0 to 179. Speed is 10 plus (37i modulo 181), pressure is 23i modulo 47, and mode cycles through quiet, burst and eco. Speeds of 105 or higher give the fast state. Lower speeds give idle below pressure 23 and loaded otherwise. These axis-aligned rules intentionally favor a small decision tree. The other fixtures are documented in the [0.2.0 notes](v0.2.0-release.md) and [0.1.0 notes](v0.1.0-release.md).
+## Scope and remaining work
 
-The search uses an explicit finite grid, single-process execution and the existing user-configured numerical thread limit. Settings and timings are recorded separately so machine speed does not change artifact identity. The chosen model is refit on the development portion. There is no automatic training on all rows, external publication or remote deployment.
-
-## Remaining work
-
-1. Validate across clean Python environments, larger datasets and additional operating systems.
-2. Extend splitting to user-specified entity groups and ordered time windows. Consider nested CV for measuring generalization of the selection procedure itself.
-3. Evaluate more estimator families and preprocessing search only alongside portable inference, explicit budgets and differential tests.
-4. Retain local-only service boundaries while investigating stronger authentication, audit and isolation. The broader roadmap remains future work.
+- The five datasets are synthetic. See [data construction](v0.3.0-release.md) and earlier release records. Repeated use of these datasets for development limits their value as independent evidence of generalization.
+- Voting uses equal weights and uncalibrated probabilities. Native importance depends on model family. Permutation analysis can be noisy on small holdouts. See the [engineering notes](engineering.md) for design choices.
+- Search is bounded, sequential and CPU-only. The largest permitted configuration may still exceed the snapshot size cap or local resources. Test with realistic data and memory limits before increasing budgets.
+- Clean online installation, other operating systems, large workloads and concurrency remain unverified. Future work includes time-aware splits, user-defined entity groups, calibration checks and uncertainty estimates for permutation scores.
+- Use the local service only on a trusted machine within the [documented access boundaries](../SECURITY.md). This release has no external deployment or package publication.

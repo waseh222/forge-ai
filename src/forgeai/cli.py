@@ -8,6 +8,7 @@ from pathlib import Path
 from . import API, ML, Settings, __version__
 from .adapters import builtins
 from .store import load
+from .search_space import EXTENDED
 
 
 def grid_json(value):
@@ -32,8 +33,8 @@ def parse(argv):
     train.add_argument("--name", default="trained_model")
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--cv", type=int, help="2–10 development folds, 3 by default during search")
-    train.add_argument("--model", choices=["default", "auto", "logistic", "ridge", "tree"],
-                       default="default", help="Estimator family, auto compares linear and tree")
+    train.add_argument("--model", choices=["default", "auto", "logistic", "ridge", "tree", *EXTENDED],
+                       default="default", help="auto compares linear and tree, auto_ensemble compares all five families")
     train.add_argument("--tune", action="store_true", help="Try multiple parameter values")
     train.add_argument("--max-trials", type=int, default=6, help="Candidate cap, 1–12")
     train.add_argument("--scoring", choices=["macro_f1", "accuracy", "rmse", "mae"])
@@ -77,6 +78,7 @@ def main(argv=None) -> int:
             result = dict(task=model.task, metrics=model.evaluate(), revision=model.revision, trace=model.runtime.trace)
             if model.selection is not None:
                 result["selection"] = model.selection
+            result["importance"] = model.importance_report
             if a.export:
                 result["export"] = str(model.export_code(directory=a.export))
         elif a.command == "inspect":
@@ -84,6 +86,8 @@ def main(argv=None) -> int:
             result = {k: doc[k] for k in ("features", "classes", "metrics", "dataset_sha256", "sklearn")}
             if "selection" in doc:
                 result["selection"] = doc["selection"]
+            if "importance" in doc:
+                result["importance"] = doc["importance"]
             result.update(revision=revision, task=doc.get("task", "classification"),
                           categorical=list(doc.get("categories", {})), nullable="fill" in doc)
         else:

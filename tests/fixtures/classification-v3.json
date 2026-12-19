@@ -1,0 +1,181 @@
+{
+  "categories": {
+    "mode": [
+      "burst",
+      "eco",
+      "quiet"
+    ]
+  },
+  "classes": [
+    "fast",
+    "idle",
+    "loaded"
+  ],
+  "dataset_sha256": "8eab532603b2c440d63eccb0a42641af8e44e809b10b3c2263d31d21b360ac27",
+  "declared_categories": [],
+  "features": [
+    "speed",
+    "pressure",
+    "mode"
+  ],
+  "fill": {
+    "mode": "quiet",
+    "pressure": 24.0,
+    "speed": 99.0
+  },
+  "format": "forge-tabular-v3",
+  "mean": [
+    100.22962962962963,
+    23.903703703703705
+  ],
+  "metrics": {
+    "accuracy": 0.9777777777777777,
+    "macro_f1": 0.9777553083923154,
+    "test_rows": 45,
+    "train_rows": 135
+  },
+  "scale": [
+    49.81163641243929,
+    13.451076825446368
+  ],
+  "seed": 42,
+  "selection": {
+    "best_model": "tree",
+    "best_params": {
+      "max_depth": 4
+    },
+    "best_score": 0.9565132523353441,
+    "cv_fits": 18,
+    "direction": "maximize",
+    "options": {
+      "cv": 3,
+      "grid": {
+        "logistic": [
+          1.0,
+          0.1,
+          10.0
+        ],
+        "tree": [
+          4,
+          2,
+          8
+        ]
+      },
+      "max_trials": 6,
+      "model": "auto",
+      "scoring": "macro_f1",
+      "tune": true
+    },
+    "trials": [
+      {
+        "mean": 0.9078231980355337,
+        "model": "logistic",
+        "params": {
+          "C": 1.0
+        },
+        "scores": [
+          0.9301587301587301,
+          0.9499775306145377,
+          0.8433333333333333
+        ],
+        "std": 0.046313448009966944
+      },
+      {
+        "mean": 0.9565132523353441,
+        "model": "tree",
+        "params": {
+          "max_depth": 4
+        },
+        "scores": [
+          0.9785365853658536,
+          0.9499775306145377,
+          0.9410256410256409
+        ],
+        "std": 0.015995926150794346
+      },
+      {
+        "mean": 0.8866198214024301,
+        "model": "logistic",
+        "params": {
+          "C": 0.1
+        },
+        "scores": [
+          0.9043478260869565,
+          0.9267676767676768,
+          0.8287439613526569
+        ],
+        "std": 0.041935456823648604
+      },
+      {
+        "mean": 0.9565132523353441,
+        "model": "tree",
+        "params": {
+          "max_depth": 2
+        },
+        "scores": [
+          0.9785365853658536,
+          0.9499775306145377,
+          0.9410256410256409
+        ],
+        "std": 0.015995926150794346
+      },
+      {
+        "mean": 0.9315939497010223,
+        "model": "logistic",
+        "params": {
+          "C": 10.0
+        },
+        "scores": [
+          1.0,
+          0.9499775306145377,
+          0.8448043184885291
+        ],
+        "std": 0.0646781360551632
+      },
+      {
+        "mean": 0.9565132523353441,
+        "model": "tree",
+        "params": {
+          "max_depth": 8
+        },
+        "scores": [
+          0.9785365853658536,
+          0.9499775306145377,
+          0.9410256410256409
+        ],
+        "std": 0.015995926150794346
+      }
+    ],
+    "validation_rows": [
+      45,
+      45,
+      45
+    ]
+  },
+  "sklearn": "1.9.0",
+  "task": "classification",
+  "test_size": 0.25,
+  "tree": [
+    {
+      "feature": 0,
+      "left": 1,
+      "right": 4,
+      "threshold": 0.0756925605237484
+    },
+    {
+      "feature": 1,
+      "left": 2,
+      "right": 3,
+      "threshold": -0.10435623303055763
+    },
+    {
+      "value": "idle"
+    },
+    {
+      "value": "loaded"
+    },
+    {
+      "value": "fast"
+    }
+  ]
+}

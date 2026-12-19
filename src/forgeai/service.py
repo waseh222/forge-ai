@@ -91,7 +91,7 @@ def build_service(title, resources, database, model=None, predict=None):
     if token is not None and (len(token) < 24 or not token.isascii() or not token.isprintable()
                               or any(c.isspace() for c in token)):
         raise ValueError("Set FORGE_TOKEN to at least 24 visible ASCII characters without spaces.")
-    app = FastAPI(title=title, version="0.3.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title=title, version="0.4.0", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.exception_handler(RequestValidationError)
@@ -139,6 +139,11 @@ def build_service(title, resources, database, model=None, predict=None):
                         "ridge" if model.get("task") == "regression" else "logistic"),
                     "categorical": [k for k in model["features"] if k in model.get("categories", {})]}
 
+        if "importance" in model:
+            @app.get("/schema/importance")
+            def importance():
+                return model["importance"]
+
         @app.post("/predict")
         def infer(item: Sample) -> dict[str, str | float]:
             try:
@@ -185,6 +190,10 @@ def smoke(app, resources, model):
             expect(client.delete(item), 204)
             expect(client.get(item), 404)
         if model:
+            if "importance" in model:
+                response = expect(client.get("/schema/importance"), 200)
+                if response.json() != model["importance"]:
+                    raise RuntimeError("Incorrect feature importance.")
             fields = model.get("fill") or dict(zip(model["features"], model["mean"]))
             result = expect(client.post("/predict", json={"features": fields}), 200)
             value = result.json()["prediction"]

@@ -8,8 +8,24 @@ PARAMETERS = {"logistic": "C", "ridge": "alpha", "tree": "max_depth"}
 GRIDS = {"logistic": [1.0, 0.1, 10.0], "ridge": [1.0, 0.1, 10.0], "tree": [4, 2, 8]}
 
 
+ENSEMBLES = ("random_forest", "gradient_boosting", "ensemble")
+EXTENDED = (*ENSEMBLES, "auto_ensemble")
+for family in ENSEMBLES:
+    PARAMETERS[family] = "n_estimators"
+    GRIDS[family] = [24, 12, 48]
+
+
+def check_tree_budget(family, count, classes):
+    """Multiclass boosting fits one tree per class per stage."""
+    trees = count if family in ("random_forest", "ensemble") else 0
+    if family in ("gradient_boosting", "ensemble"):
+        trees += count * (classes if classes > 2 else 1)
+    if trees > 512:
+        raise ValueError("This fit exceeds 512 trees. Reduce n_estimators via grid or choose random_forest.")
+
+
 def plan(task, *, cv=3, model="default", tune=False, scoring=None, max_trials=6, grid=None):
-    """Enumerate candidates by round so both families get a trial before refinement."""
+    """Enumerate candidates by round so all families get a trial before refinement."""
     if task not in DEFAULTS:
         raise ValueError("Choose classification or regression.")
     if type(cv) is not int or not 2 <= cv <= 10:
@@ -23,11 +39,16 @@ def plan(task, *, cv=3, model="default", tune=False, scoring=None, max_trials=6,
     if scoring not in METRICS[task]:
         raise ValueError(f"Choose scoring from {METRICS[task]} for {task}.")
     linear = DEFAULTS[task]
-    if model not in ("default", "auto", linear, "tree"):
-        raise ValueError(f"Use default, auto, {linear} or tree for {task}.")
-    families = [linear, "tree"] if model == "auto" else [linear if model == "default" else model]
+    if model == "auto_ensemble":
+        families = [linear, "tree", *ENSEMBLES]
+    elif model == "auto":
+        families = [linear, "tree"]
+    elif model in ("default", linear, "tree", *ENSEMBLES):
+        families = [linear if model == "default" else model]
+    else:
+        raise ValueError(f"Use default, auto, {linear}, tree or one of {EXTENDED} for {task}.")
     if max_trials < len(families):
-        raise ValueError("Automatic model selection needs max_trials >= 2.")
+        raise ValueError(f"Automatic model selection needs max_trials >= {len(families)}.")
     if grid is not None:
         if not isinstance(grid, dict) or not grid or not set(grid) <= set(families):
             raise ValueError(f"grid must map selected models {families} to lists of values.")
@@ -40,7 +61,10 @@ def plan(task, *, cv=3, model="default", tune=False, scoring=None, max_trials=6,
         if not isinstance(choices, list) or not 1 <= len(choices) <= 12:
             raise ValueError(f"Supply 1–12 values for {family}.")
         for value in choices:
-            if family == "tree":
+            if family in ENSEMBLES:
+                if type(value) is not int or not 1 <= value <= 64:
+                    raise ValueError("Ensemble n_estimators must be an integer from 1 to 64.")
+            elif family == "tree":
                 if type(value) is not int or not 1 <= value <= 10:
                     raise ValueError("Tree max_depth must be an integer from 1 to 10.")
             elif type(value) not in (float, int) or not 1e-6 <= value <= 1e6:

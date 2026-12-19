@@ -12,6 +12,9 @@ import numpy as np
 import sklearn
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import (GradientBoostingClassifier, GradientBoostingRegressor,
+                              RandomForestClassifier, RandomForestRegressor,
+                              VotingClassifier, VotingRegressor)
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression, Ridge
@@ -23,9 +26,9 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from threadpoolctl import threadpool_limits
 
 if __package__:
-    from .search_space import DEFAULTS, plan, summarize
+    from .search_space import DEFAULTS, ENSEMBLES, EXTENDED, check_tree_budget, plan, summarize
 else:  # Standalone export
-    from search_space import DEFAULTS, plan, summarize
+    from search_space import DEFAULTS, ENSEMBLES, EXTENDED, check_tree_budget, plan, summarize
 
 MISSING = {"", "?", "na", "n/a", "nan", "null"}
 
@@ -230,6 +233,19 @@ class TabularPreprocessor(TransformerMixin, BaseEstimator):
 
 
 def estimator_for(task, seed, family, params):
+    classification = task == "classification"
+    if family == "random_forest":
+        cls = RandomForestClassifier if classification else RandomForestRegressor
+        return cls(random_state=seed, n_jobs=1, max_depth=5, **params)
+    if family == "gradient_boosting":
+        cls = GradientBoostingClassifier if classification else GradientBoostingRegressor
+        return cls(random_state=seed, max_depth=3, learning_rate=0.1, **params)
+    if family == "ensemble":
+        members = [(key, estimator_for(task, seed, key, params))
+                   for key in ("random_forest", "gradient_boosting")]
+        if classification:
+            return VotingClassifier(members, voting="soft", n_jobs=1)
+        return VotingRegressor(members, n_jobs=1)
     if family == "tree":
         cls = DecisionTreeClassifier if task == "classification" else DecisionTreeRegressor
         return cls(random_state=seed, **params)
@@ -275,6 +291,10 @@ def cross_validate(data, seed, test_size, max_workers, **options):
     """Search only the development rows. The outer holdout is never scored here."""
     options, candidates = plan(data.task, **options)
     x, y, _, _ = split(data, seed, test_size)
+    classes = len(set(y)) if data.task == "classification" else 0
+    for candidate in candidates:
+        if candidate["model"] in ENSEMBLES:
+            check_tree_budget(candidate["model"], candidate["params"]["n_estimators"], classes)
     scores = [[] for _ in candidates]
     sizes = []
     folds = fold_indices(x, y, data.task, options["cv"], seed)
@@ -309,6 +329,8 @@ def fit(data, seed, test_size, max_workers, selection=None):
         raise ValueError("Regression training targets are constant. Review the target or split.")
     family = selection["best_model"] if selection else DEFAULTS[data.task]
     params = selection["best_params"] if selection else {}
+    if family in ENSEMBLES:
+        check_tree_budget(family, params["n_estimators"], len(set(y_train)) if data.task == "classification" else 0)
     estimator = estimator_for(data.task, seed, family, params)
     model = make_pipeline(TabularPreprocessor(data.names, data.categorical), estimator)
     with threadpool_limits(limits=max_workers), warnings.catch_warnings():
@@ -324,7 +346,7 @@ def evaluate(fitted):
     model, x, y, n_train = fitted
     predictions = model.predict(x)
     result = dict(train_rows=n_train, test_rows=len(y))
-    if isinstance(model[-1], (Ridge, DecisionTreeRegressor)):
+    if not hasattr(model[-1], "classes_"):
         result.update(mae=float(mean_absolute_error(y, predictions)),
                       rmse=float(root_mean_squared_error(y, predictions)),
                       r2=float(r2_score(y, predictions)) if len(set(y)) > 1 else None)
@@ -334,20 +356,90 @@ def evaluate(fitted):
     return result
 
 
-def tree_nodes(estimator):
+def feature_summary(pipeline):
+    """Aggregate numeric and one-hot importances back to the original CSV columns."""
+    prep, estimator = pipeline
+    if isinstance(estimator, (VotingClassifier, VotingRegressor)):
+        method = "mean_member_impurity"
+        scores = np.mean([part.feature_importances_ for part in estimator.estimators_], axis=0)
+    elif hasattr(estimator, "coef_"):
+        method = "mean_absolute_coefficient"
+        scores = np.mean(np.abs(np.atleast_2d(estimator.coef_)), axis=0)
+    else:
+        method = "impurity_decrease"
+        scores = estimator.feature_importances_
+    groups = list(prep.numeric_)
+    if prep.categorical_:
+        levels = prep.transformer_.named_transformers_["category"][-1].categories_
+        for j, values in zip(prep.categorical_, levels, strict=True):
+            groups.extend([j] * len(values))
+    values = dict.fromkeys(prep.names, 0.0)
+    for j, score in zip(groups, scores, strict=True):
+        values[prep.names[j]] += float(score)
+    total = math.fsum(values.values())
+    if total:
+        values = {key: val / total for key, val in values.items()}
+    return {"method": method, "values": values}
+
+
+def permutation_scores(pipeline, data, seed, test_size, max_workers, repeats):
+    """Shuffle original columns on post-fit holdout rows, never during selection."""
+    from sklearn.inspection import permutation_importance
+    if type(repeats) is not int or not 1 <= repeats <= 20:
+        raise ValueError("Choose 1–20 permutation repeats.")
+    _, _, x, y = split(data, seed, test_size)
+    metric = "f1_macro" if data.task == "classification" else "neg_root_mean_squared_error"
+    with threadpool_limits(limits=max_workers):
+        result = permutation_importance(pipeline, np.asarray(x, dtype=object), y, scoring=metric,
+                                        n_repeats=repeats, random_state=seed, n_jobs=1)
+    return dict(zip(data.names, result.importances_mean.tolist(), strict=True))
+
+
+def tree_nodes(estimator, probabilities=False):
     """Export only routing and leaf outputs, without fitted Python objects."""
     tree = estimator.tree_
     nodes = []
     for i in range(tree.node_count):
         if tree.children_left[i] == -1:
             value = tree.value[i, 0]
-            result = (str(estimator.classes_[np.argmax(value)]) if hasattr(estimator, "classes_")
-                      else float(value[0]))
+            if probabilities:
+                result = value.tolist()
+            elif hasattr(estimator, "classes_"):
+                result = str(estimator.classes_[np.argmax(value)])
+            else:
+                result = float(value[0])
             nodes.append({"value": result})
         else:
             nodes.append(dict(feature=int(tree.feature[i]), threshold=float(tree.threshold[i]),
                               left=int(tree.children_left[i]), right=int(tree.children_right[i])))
     return nodes
+
+
+def ensemble_snapshot(estimator):
+    """Store leaf probability vectors for bagging and additive raw scores for boosting."""
+    if isinstance(estimator, (VotingClassifier, VotingRegressor)):
+        forest, booster = estimator.estimators_
+    elif isinstance(estimator, (RandomForestClassifier, RandomForestRegressor)):
+        forest, booster = estimator, None
+    else:
+        forest, booster = None, estimator
+    parts = {}
+    if forest is not None:
+        classification = hasattr(forest, "classes_")
+        parts["forest"] = [tree_nodes(tree, probabilities=classification) for tree in forest.estimators_]
+    if booster is not None:
+        if hasattr(booster, "classes_"):
+            priors = booster.init_.class_prior_
+            if len(priors) == 2:
+                base = [math.log(priors[1] / (1.0 - priors[1]))]
+            else:
+                logs = np.log(priors)
+                base = (logs - np.mean(logs)).tolist()
+        else:
+            base = [float(booster.init_.constant_.item())]
+        parts["boosting"] = dict(base=base, rate=booster.learning_rate,
+                                 stages=[[tree_nodes(t) for t in stage] for stage in booster.estimators_])
+    return parts
 
 
 def make_artifact(data, fitted, metrics, seed, test_size, selection=None):
@@ -358,7 +450,11 @@ def make_artifact(data, fitted, metrics, seed, test_size, selection=None):
                classes=estimator.classes_.tolist() if data.task == "classification" else [], **prep.snapshot())
     if selection is not None:
         doc.update(format="forge-tabular-v3", selection=selection)
-    if isinstance(estimator, (DecisionTreeClassifier, DecisionTreeRegressor)):
+        if selection["options"]["model"] in EXTENDED:
+            doc.update(format="forge-tabular-v4", importance=feature_summary(fitted[0]))
+    if selection and selection["best_model"] in ENSEMBLES:
+        doc["ensemble"] = ensemble_snapshot(estimator)
+    elif isinstance(estimator, (DecisionTreeClassifier, DecisionTreeRegressor)):
         doc["tree"] = tree_nodes(estimator)
     else:
         doc.update(weights=np.atleast_2d(estimator.coef_).tolist(),

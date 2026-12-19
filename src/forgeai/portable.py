@@ -8,9 +8,9 @@ from pathlib import Path
 
 
 if __package__:
-    from .search_space import verify_report
+    from .search_space import ENSEMBLES, EXTENDED, check_tree_budget, verify_report
 else:  # Standalone export
-    from search_space import verify_report
+    from search_space import ENSEMBLES, EXTENDED, check_tree_budget, verify_report
 
 
 def number(value):
@@ -33,7 +33,7 @@ def dimensions(doc):
         if any(k in doc for k in ("task", "categories", "fill", "declared_categories")):
             raise ValueError
         return len(keys), len(keys)
-    if doc["format"] not in ("forge-linear-v2", "forge-tabular-v3") or doc["task"] not in ("classification", "regression"):
+    if doc["format"] not in ("forge-linear-v2", "forge-tabular-v3", "forge-tabular-v4") or doc["task"] not in ("classification", "regression"):
         raise ValueError
     categories, fills = doc["categories"], doc["fill"]
     if not isinstance(categories, dict) or not isinstance(fills, dict) or fills.keys() != set(keys):
@@ -57,9 +57,7 @@ def dimensions(doc):
     return numeric, width
 
 
-def validate_tree(doc, width):
-    nodes = doc["tree"]
-    max_depth = doc["selection"]["best_params"]["max_depth"]
+def validate_tree(nodes, width, max_depth, classes=(), probabilities=False):
     if not isinstance(nodes, list) or not 1 <= len(nodes) <= 2 ** (max_depth + 1) - 1:
         raise ValueError
     seen = set()
@@ -75,8 +73,12 @@ def validate_tree(doc, width):
             raise ValueError
         if set(node) == {"value"}:
             value = node["value"]
-            if doc["task"] == "classification":
-                if value not in doc["classes"]:
+            if probabilities:
+                if (not vector(value, len(classes)) or any(v < 0 or v > 1 for v in value)
+                        or not math.isclose(sum(value), 1.0, abs_tol=1e-10)):
+                    raise ValueError
+            elif classes:
+                if value not in classes:
                     raise ValueError
             elif not number(value):
                 raise ValueError
@@ -86,7 +88,50 @@ def validate_tree(doc, width):
                     or not number(node["threshold"])):
                 raise ValueError
             pending.extend([(node["left"], depth + 1), (node["right"], depth + 1)])
-    if len(seen) != len(nodes) or "weights" in doc or "intercept" in doc:
+    if len(seen) != len(nodes):
+        raise ValueError
+
+
+def validate_ensemble(doc, width, family):
+    count = doc["selection"]["best_params"]["n_estimators"]
+    classes = doc["classes"]
+    check_tree_budget(family, count, len(classes))
+    parts = doc["ensemble"]
+    keys = {"random_forest": {"forest"}, "gradient_boosting": {"boosting"},
+            "ensemble": {"forest", "boosting"}}
+    if not isinstance(parts, dict) or set(parts) != keys[family]:
+        raise ValueError
+    if "forest" in parts:
+        forest = parts["forest"]
+        if not isinstance(forest, list) or len(forest) != count:
+            raise ValueError
+        for tree in forest:
+            validate_tree(tree, width, 5, classes, bool(classes))
+    if "boosting" in parts:
+        boost = parts["boosting"]
+        columns = len(classes) if len(classes) > 2 else 1
+        if (not isinstance(boost, dict) or set(boost) != {"stages", "base", "rate"}
+                or not vector(boost["base"], columns) or boost["rate"] != 0.1
+                or not isinstance(boost["stages"], list) or len(boost["stages"]) != count):
+            raise ValueError
+        for stage in boost["stages"]:
+            if not isinstance(stage, list) or len(stage) != columns:
+                raise ValueError
+            for tree in stage:
+                validate_tree(tree, width, 3)
+
+
+def validate_importance(doc, family):
+    expected = {"logistic": "mean_absolute_coefficient", "ridge": "mean_absolute_coefficient",
+                "ensemble": "mean_member_impurity"}.get(family, "impurity_decrease")
+    summary = doc["importance"]
+    values = summary["values"]
+    if (summary["method"] != expected or not isinstance(values, dict)
+            or set(values) != set(doc["features"])
+            or any(not number(v) or not 0 <= v <= 1 for v in values.values())):
+        raise ValueError
+    total = math.fsum(values.values())
+    if total and not math.isclose(total, 1, abs_tol=1e-10):
         raise ValueError
 
 
@@ -116,15 +161,31 @@ def validate(doc: dict) -> dict:
         if (not vector(doc["scale"], numeric) or any(v <= 0 for v in doc["scale"])
                 or not vector(doc["mean"], numeric)):
             raise ValueError
-        tree = False
-        if doc["format"] == "forge-tabular-v3":
-            verify_report(doc["task"], doc["selection"], metrics["train_rows"])
-            tree = doc["selection"]["best_model"] == "tree"
+        family = None
+        v4 = doc["format"] == "forge-tabular-v4"
+        if v4 or doc["format"] == "forge-tabular-v3":
+            report = doc["selection"]
+            verify_report(doc["task"], report, metrics["train_rows"])
+            family = report["best_model"]
+            if v4 != (report["options"]["model"] in EXTENDED):
+                raise ValueError
         elif "selection" in doc:
             raise ValueError
-        if tree:
-            validate_tree(doc, width)
-        elif ("tree" in doc or not vector(doc["intercept"], height)
+        if v4:
+            validate_importance(doc, family)
+        elif "importance" in doc:
+            raise ValueError
+        if (("tree" in doc) != (family == "tree")
+                or ("ensemble" in doc) != (family in ENSEMBLES)):
+            raise ValueError
+        if family == "tree" or family in ENSEMBLES:
+            if "weights" in doc or "intercept" in doc:
+                raise ValueError
+            if family == "tree":
+                validate_tree(doc["tree"], width, report["best_params"]["max_depth"], doc["classes"])
+            else:
+                validate_ensemble(doc, width, family)
+        elif (not vector(doc["intercept"], height)
                 or not isinstance(doc["weights"], list) or len(doc["weights"]) != height
                 or not all(vector(row, width) for row in doc["weights"])):
             raise ValueError
@@ -150,6 +211,52 @@ def read_model(path, digest):
     return validate(json.loads(raw))
 
 
+def leaf(nodes, row):
+    node = nodes[0]
+    for _ in range(11):
+        if "value" in node:
+            return node["value"]
+        side = "left" if row[node["feature"]] <= node["threshold"] else "right"
+        node = nodes[node[side]]
+    raise ValueError("Invalid tree depth.")
+
+
+def probabilities(scores):
+    # Stable binary sigmoid or multiclass softmax for soft voting.
+    if len(scores) == 1:
+        z = math.exp(-abs(scores[0]))
+        positive = (1 if scores[0] >= 0 else z) / (1 + z)
+        return [1 - positive, positive]
+    maximum = max(scores)
+    exp = [math.exp(s - maximum) for s in scores]
+    total = sum(exp)
+    return [v / total for v in exp]
+
+
+def predict_ensemble(parts, row, classes):
+    forest = parts.get("forest")
+    boost = parts.get("boosting")
+    if forest:
+        leaves = [leaf(tree, row) for tree in forest]
+        if classes:
+            votes = [sum(values) / len(forest) for values in zip(*leaves)]
+        else:
+            votes = [sum(leaves) / len(forest)]
+    if boost:
+        scores = list(boost["base"])
+        for stage in boost["stages"]:
+            for j, tree in enumerate(stage):
+                scores[j] += boost["rate"] * leaf(tree, row)
+        if not forest:
+            if classes and len(scores) == 1:
+                return classes[int(scores[0] >= 0)]
+            votes = scores
+        else:
+            other = probabilities(scores) if classes else scores
+            votes = [(a + b) / 2 for a, b in zip(votes, other, strict=True)]
+    return classes[votes.index(max(votes))] if classes else float(votes[0])
+
+
 def predict(doc, features: dict) -> str | float:
     keys = doc["features"]
     if not isinstance(features, dict) or features.keys() != set(keys):
@@ -172,7 +279,7 @@ def predict(doc, features: dict) -> str | float:
             j = len(numeric)
             numeric.append((value - doc["mean"][j]) / doc["scale"][j])
     x = numeric + indicators
-    if "tree" in doc:
+    if "tree" in doc or "ensemble" in doc:
         # sklearn routes on float32 inputs against double-precision thresholds.
         try:
             cast = struct.Struct(f"{len(x)}f")
@@ -181,13 +288,9 @@ def predict(doc, features: dict) -> str | float:
             raise ValueError("Tree inputs exceed the float32 range.") from exc
         if not all(map(math.isfinite, row)):
             raise ValueError("Tree inputs exceed the float32 range.")
-        node = doc["tree"][0]
-        for _ in range(11):
-            if "value" in node:
-                return node["value"]
-            side = "left" if row[node["feature"]] <= node["threshold"] else "right"
-            node = doc["tree"][node[side]]
-        raise ValueError("Invalid tree depth.")
+        if "ensemble" in doc:
+            return predict_ensemble(doc["ensemble"], row, doc["classes"])
+        return leaf(doc["tree"], row)
     scores = [b + sum(v * w for v, w in zip(x, row))
               for b, row in zip(doc["intercept"], doc["weights"])]
     if not all(map(math.isfinite, scores)):

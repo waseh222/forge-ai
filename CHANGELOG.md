@@ -1,5 +1,12 @@
 # Release history
 
+## 0.4.0 · Local preview
+
+- Added Random Forest, Gradient Boosting and an equal-weight voting model for both tasks. Select one or compare all five families with `auto_ensemble`. Existing training and `auto` defaults are unchanged.
+- Added native feature contributions grouped by original CSV field, optional post-fit permutation analysis and a saved importance report for v4 models.
+- Extended JSON prediction, CLI inspection, the HTTP API and independent exports with v4 support. Retained v1–v3 serving and export.
+- Added [benchmarks](benchmarks/README.md), [release verification](docs/release.md) and a [v0.3.0 archive](docs/v0.3.0-release.md).
+
 ## 0.3.0 · Local preview
 
 - Added read-only cross-validation, optional automatic selection and deterministic bounded tuning for classification and regression. The original train call still performs one fit.

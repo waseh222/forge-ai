@@ -1,8 +1,8 @@
-# Forge AI ∞ • 0.3.0
+# Forge AI ∞ • 0.4.0
 
 Train a local CSV classifier or regressor, build a SQLite API, or mount the saved model and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
 
-Version 0.3.0 adds optional cross-validation, model selection and hyperparameter tuning to the existing tabular workflows. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
+Version 0.4.0 adds Random Forest, Gradient Boosting, equal-weight voting and feature importance to classification and regression. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
 
 ## First run
 
@@ -19,7 +19,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -m forgeai serve --name ProjectManager --crud projects --model trained_model
 ```
 
-The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.3.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
+The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.4.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
 
 With the service running, open another PowerShell window.
 
@@ -33,6 +33,40 @@ Invoke-RestMethod "$base/predict" -Method Post -ContentType application/json -Bo
 ```
 
 Stop with Ctrl+C. Restart the same service from the same directory to retrieve saved projects. Use `/openapi.json` for the complete route contract. No browser assets are fetched.
+
+## Train an ensemble and inspect feature importance
+
+```python
+from forgeai import ML
+
+device = ML("examples/devices.csv", "state", name="voter").train(model="ensemble", cv=3)
+print(device.evaluate())
+print(device.feature_importance())
+print(device.feature_importance("permutation", repeats=5))
+print(device.predict({"speed": 41, "pressure": 25, "mode": "quiet"}))
+```
+
+| Model | What it fits |
+|---|---|
+| `random_forest` | A forest of bootstrap trees with maximum depth 5 |
+| `gradient_boosting` | Sequential depth-3 trees with learning rate 0.1 |
+| `ensemble` | Both estimators with equal weights. Classification averages class probabilities before choosing the label. Regression averages predictions. |
+| `auto_ensemble` | Compares linear, tree, forest, boosting and voting in that order by cross-validation |
+
+All four choices work with `train` and `cross_validate`. Each forest uses 24 trees and each booster uses 24 stages by default. Tuning tries 24, 12 and 48 in order for each new family. Override counts with a grid such as `grid={"random_forest": [8, 16]}` when using `model="random_forest"`. Use integers from 1 to 64. Voting applies the same count to both members. Multiclass boosting uses one tree per class per stage. Each ensemble fit is capped at 512 trees and a saved snapshot must fit in 4 MiB.
+
+```powershell
+& $py -m forgeai train examples/churn.csv --target label --name forest --model random_forest --cv 3
+& $py -m forgeai inspect --model forest
+& $py -m forgeai train examples/housing.csv --target price --task regression --name boosted --model gradient_boosting
+& $py -m forgeai cross-validate examples/devices.csv --target state --model auto_ensemble --tune --max-trials 10
+```
+
+**Read the rankings.** The default method sums one-hot contributions back into each CSV column and normalizes the result to sum to one when there is signal. Trees use impurity decrease, voting averages the two members' scores and linear models use mean absolute coefficients. Inspect `device.importance_report` for the method and values. Training prints this report in CLI JSON. For v4 snapshots the report is also available via `inspect` and `GET /schema/importance` on both local and exported servers.
+
+**Check the ranking on unseen rows.** Permutation importance shuffles each original column on the reserved holdout and returns the mean loss of macro F1 or increase in RMSE, even if search used another metric. This optional SDK call needs the unchanged input CSV and a live fit. Use 1–20 repeats. Negative scores are possible. Impurity rankings can favor high-cardinality inputs, and correlated features can mask each other in permutation results. Neither measure establishes causality. Using these results to change the model calls for a new independent test set.
+
+[Five-family search example](examples/ensembles.py) · [Regression importance example](examples/importance.py) · [Measured comparisons](benchmarks/README.md)
 
 ## Compare and tune models
 
@@ -78,7 +112,7 @@ print(housing.evaluate())
 
 - Select a single family with `model="logistic"`, `"ridge"` or `"tree"`. The default family is the task's linear model. Tuning is optional. A custom grid enables tuning and sets parameter lists for named families. An omitted family in an automatic search uses the built-in tuning list. The CLI accepts the same object as JSON in `--grid`.
 - CV defaults to 3 folds during search and accepts 2–10. Classification requires at least that many distinct feature vectors per class **after** holding out the test set. Regression needs at least two distinct vectors left for training in each fold. If a fold lacks usable observations for a feature, fix the input data or change the split.
-- The default trial cap is 6, maximum 12. Automatic comparison requires at least 2 trials. The search alternates linear then tree values until it reaches the cap or exhausts the grid. Each list accepts 1–12 distinct values. Use 1e-6 through 1e6 for C or alpha and integer depths 1 through 10. Maximum cost is 120 CV estimator fits plus one final refit for training. A trial cap does not limit elapsed time.
+- The default trial cap is 6, maximum 12. Use at least 2 trials for `auto` or 5 for `auto_ensemble`. Search cycles through the selected families until it reaches the cap or exhausts the grid. With five families, use 10 trials to compare two settings per family. Each list accepts 1–12 distinct values. Use 1e-6 through 1e6 for C or alpha and integer depths 1 through 10. Maximum cost is 120 CV estimator fits plus one final refit for training. A trial cap does not limit elapsed time.
 - The report records every candidate, fold scores, unweighted mean, population standard deviation, validation row counts and winner. Exact ties favor the first candidate. `best_score` is the winning mean CV score. Use `evaluate()` for separate final holdout metrics. A winning CV score can be optimistic, especially after multiple comparisons. Avoid repeatedly selecting models based on the holdout.
 - Each fold fits imputation, scaling and one-hot levels only on its training rows. Duplicate vectors stay together. The splitter assumes independent groups and is unsuitable for time-ordered data or related entities with differing features.
 - In training commands `--model` names an estimator family and `--name` names the stored model. In inspect, serve, test and export, `--model` selects that stored name. Use a fresh export directory each time.
@@ -122,7 +156,7 @@ The regression response contains a numeric `prediction`. Evaluation returns MAE 
 - Empty CSV fields and the case-insensitive markers `?`, `NA`, `N/A`, `NaN`, `null` indicate missing values. These tokens are reserved. Missing targets and features entirely absent from training fail with an error.
 - A training median fills each missing number before scaling. A training mode fills each missing category before one-hot encoding. Unknown categories set all indicators for that field to zero.
 - Always supply every feature name. Use Python `None` or JSON `null` for missing feature values. Use strings for categories and finite numbers for numeric values. GET /schema reports the task, feature names, category columns, null support and class labels. The native pipeline takes rows in CSV feature order with missing entries represented by `None`.
-- Ordinary training still writes `forge-linear-v2` snapshots. Training with CV writes `forge-tabular-v3` with a search report and the fitted linear parameters or tree. Version 0.3.0 reads both older formats. Older releases cannot load v3 snapshots. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
+- Ordinary training still writes `forge-linear-v2` snapshots. Original CV and `auto` choices retain `forge-tabular-v3`. The four new model choices write `forge-tabular-v4`, including when `auto_ensemble` selects linear or tree. Version 0.4.0 reads v1 through v4. Earlier releases cannot read v4. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
 
 See [mixed classification](examples/mixed.py) and [regression with a project API](examples/regression.py).
 
