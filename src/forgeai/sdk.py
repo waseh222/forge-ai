@@ -231,6 +231,14 @@ class ML:
     def predict(self, features: dict) -> str | float | int | list[float] | dict:
         return predict(self._trained(), features)
 
+    def create_site(self, port: int = 8000, *, open_browser: bool = True, block: bool = True):
+        """Open an interactive site for this fit. Use block=False in a notebook."""
+        doc = self._trained()
+        from .site import launch
+        importance = self.importance_report if self.task in ("classification", "regression") else None
+        return launch(self.name, doc, self.revision, port=port, open_browser=open_browser, block=block,
+                      target=self.target, importance=importance)
+
     def export_code(self, target: str = "sklearn", directory: str | Path = "native-ml") -> Path:
         from .export import export_training
         if target != "sklearn":

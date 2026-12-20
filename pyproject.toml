@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "forgeai-local"
-version = "0.6.0"
+version = "0.6.1"
 description = "Local tabular learning, time series forecasting, SQLite resources and portable prediction APIs"
 readme = "PYPI.md"
 requires-python = ">=3.11"
@@ -22,6 +22,9 @@ Changelog = "https://github.com/waseh222/forge-ai/blob/main/CHANGELOG.md"
 
 [project.scripts]
 forge = "forgeai.cli:main"
+
+[tool.setuptools.package-data]
+forgeai = ["web/*.html", "web/*.css", "web/*.js"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

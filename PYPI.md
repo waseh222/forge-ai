@@ -2,14 +2,18 @@
 
 Train local models from CSV files and serve saved predictions alongside SQLite resources in FastAPI. Export the training recipe or service as editable Python. Forge runs on CPU without provider keys.
 
-## Install
+## Install the local 0.6.1 build
 
 ```sh
-python -m pip install "forgeai-local[ml,api]==0.6.0"
+python -m pip install "./forgeai_local-0.6.1-py3-none-any.whl[ml,api]"
 forge doctor
 ```
 
 Use Python 3.11 or later in a fresh environment. The distribution name is `forgeai-local` and the Python import is `forgeai`. The optional extras `ml` and `api` can be installed separately.
+
+## Test a model in the browser
+
+Call `model.create_site()` on a trained Forge model. It opens a local playground in the default browser. Use Ctrl+C to stop it, or pass `block=False` to get a handle with `url` and `close()`. To open a saved revision, use `forge site --model trained_model`.
 
 ## Forecast a time series
 

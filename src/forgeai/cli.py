@@ -54,6 +54,11 @@ def parse(argv):
     future.add_argument("--model", default="trained_model")
     future.add_argument("--revision")
     future.add_argument("--steps", type=int)
+    site = sub.add_parser("site", help="Open the local testing site for a saved model")
+    site.add_argument("--model", default="trained_model")
+    site.add_argument("--revision")
+    site.add_argument("--port", type=int, default=8000, help="Loopback port, or 0 to choose a free port")
+    site.add_argument("--no-browser", action="store_true")
     for name in ("inspect", "test", "serve", "export"):
         p = sub.add_parser(name, help={"inspect": "Inspect a model snapshot", "test": "Smoke-test declared routes",
                                       "serve": "Serve on loopback", "export": "Write standalone FastAPI source"}[name])
@@ -101,6 +106,11 @@ def main(argv=None) -> int:
                 result["importance"] = model.importance_report
             if a.export:
                 result["export"] = str(model.export_code(directory=a.export))
+        elif a.command == "site":
+            from .site import launch
+            doc, revision = load(settings.root, a.model, a.revision)
+            launch(a.model, doc, revision, port=a.port, open_browser=not a.no_browser)
+            return 0
         elif a.command == "forecast":
             doc, revision = load(settings.root, a.model, a.revision)
             result = dict(revision=revision, forecast=forecast(doc, a.steps))

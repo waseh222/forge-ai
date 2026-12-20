@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Playground · Forge AI</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="#playground" aria-label="Forge AI playground">
+        <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true">
+          <path fill="#a89aff" d="M3 10 12 3h22l-9 7z"/>
+          <path fill="#8263ff" d="M3 14h24l-8 7H3z"/>
+          <path fill="#5d47df" d="M3 25h15L3 35z"/>
+          <path fill="#cfcbff" d="M3 10 12 3v7zm0 4h9l-9 7z"/>
+        </svg>
+        <span>Forge AI</span><span class="infinity">∞</span>
+      </a>
+      <nav aria-label="Workspace">
+        <a href="#playground"><i data-icon="panels"></i>Playground</a>
+        <a href="#history"><i data-icon="clock"></i>Run history</a>
+        <a href="#details"><i data-icon="box"></i>Model details</a>
+      </nav>
+      <div class="tools"><div id="status"><b></b><span>Connecting</span></div>
+        <button id="theme" class="icon" aria-label="Switch to light mode" title="Switch theme"><i data-icon="sun"></i></button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div id="loading" role="status">Loading local model…</div>
+    <section id="lock" class="card" hidden>
+      <h1>Connect to Forge</h1>
+      <p>Enter the FORGE_TOKEN configured for this local server.</p>
+      <form id="login">
+        <label for="token">Access token</label>
+        <input id="token" type="password" autocomplete="off" required>
+        <p class="error" id="login-error" role="alert"></p>
+        <button class="primary">Connect</button>
+      </form>
+    </section>
+    <section id="workspace" hidden>
+      <div class="intro">
+        <div class="identity">
+          <div class="heading"><h1 id="name"></h1><span id="task" class="chip"></span></div>
+          <div class="meta"><i data-icon="layers"></i><span id="estimator"></span><span class="dot">·</span><i data-icon="git"></i><code id="revision"></code></div>
+        </div>
+        <div class="actions">
+          <button id="code"><i data-icon="code"></i>View code</button>
+          <button id="export"><i data-icon="download"></i>Export<i data-icon="down"></i></button>
+        </div>
+      </div>
+      <section id="playground" aria-label="Playground">
+        <div class="panes">
+          <form class="card editor" id="editor">
+            <div class="section-head"><h2><i data-icon="tune"></i><span id="input-title">Model inputs</span></h2>
+              <button type="button" id="reset" class="quiet"><i data-icon="reset"></i>Reset</button>
+            </div>
+            <div id="fields"></div>
+            <div class="submit">
+              <p role="alert" class="error" id="error"></p>
+              <button class="primary" id="run"><i data-icon="play"></i><span>Run prediction</span><kbd>Ctrl ↵</kbd></button>
+            </div>
+          </form>
+          <section class="card result">
+            <div class="section-head">
+              <h2><i data-icon="activity"></i><span id="output-title">Output</span></h2>
+              <div class="segment" id="modes" role="group" aria-label="View results"></div>
+            </div>
+            <div id="output"></div>
+            <div class="result-foot"><span id="request-status" role="status"></span><button class="quiet" id="copy"><i data-icon="copy"></i>Copy JSON</button></div>
+          </section>
+        </div>
+        <div class="performance"><h2>Model performance</h2><span id="metric-info"></span></div>
+        <div id="metrics"></div>
+      </section>
+      <section id="history" class="card panel" hidden>
+        <div class="section-head"><h2>Run history</h2><button id="clear" class="quiet"><i data-icon="trash"></i>Clear history</button></div>
+        <p>Up to 50 runs are kept in this tab until you reload or close it.</p>
+        <div id="entries"></div>
+      </section>
+      <section id="details" class="card panel" hidden>
+        <h2>Model details</h2><div id="facts"></div>
+      </section>
+    </section>
+  </main>
+  <footer class="wrap"><span><i data-icon="shield"></i>Local processing</span><code id="host"></code></footer>
+  <dialog aria-labelledby="dialog-title" id="dialog">
+    <div class="section-head"><h2 id="dialog-title"></h2><button id="close" class="icon" aria-label="Close dialog"><i data-icon="x"></i></button></div>
+    <div id="dialog-body"></div>
+  </dialog>
+  <div role="status" id="notice" hidden></div>
+</body>
+</html>

@@ -1,6 +1,7 @@
 """Native FastAPI and SQLite service, shared with standalone exports."""
 import math
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import closing, contextmanager
@@ -91,12 +92,12 @@ def resource_router(resource: str, path: Path):
     return router
 
 
-def build_service(title, resources, database, model=None, predict=None):
+def build_service(title, resources, database, model=None, predict=None, *, site_paths=frozenset()):
     token = os.getenv("FORGE_TOKEN")
     if token is not None and (len(token) < 24 or not token.isascii() or not token.isprintable()
                               or any(c.isspace() for c in token)):
         raise ValueError("Set FORGE_TOKEN to at least 24 visible ASCII characters without spaces.")
-    app = FastAPI(title=title, version="0.6.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title=title, version="0.6.1", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.exception_handler(RequestValidationError)
@@ -108,9 +109,15 @@ def build_service(title, resources, database, model=None, predict=None):
 
     @app.middleware("http")
     async def local_requests(request: Request, call_next):
-        if "origin" in request.headers:
+        hosts = request.headers.getlist("host")
+        if site_paths and (len(hosts) != 1 or not re.fullmatch(
+                r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", hosts[0])):
+            return JSONResponse({"detail": "Invalid local host."}, status_code=400)
+        origins = request.headers.getlist("origin")
+        if origins and (not site_paths or origins != ["http://" + hosts[0]]):
             return JSONResponse({"detail": "Browser origins disabled."}, status_code=403)
-        if token is not None and not secrets.compare_digest(
+        public_asset = request.method == "GET" and request.url.path in site_paths
+        if not public_asset and token is not None and not secrets.compare_digest(
                 request.headers.get("authorization", "").encode(), f"Bearer {token}".encode()):
             return JSONResponse({"detail": "Bearer token required."}, status_code=401,
                                 headers={"WWW-Authenticate": "Bearer"})
@@ -119,7 +126,15 @@ def build_service(title, resources, database, model=None, predict=None):
             if ("transfer-encoding" in request.headers or not length.isdecimal()
                     or len(length) > 6 or int(length) > 65536):
                 return JSONResponse({"detail": "Supply Content-Length up to 65536."}, status_code=413)
-        return await call_next(request)
+        response = await call_next(request)
+        if site_paths:
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        return response
 
     @app.get("/health")
     def health():

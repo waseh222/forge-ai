@@ -1,10 +1,45 @@
-# Forge AI ∞ • 0.6.0
+# Forge AI ∞ • 0.6.1 local preview
 
 Forecast a time series, train a tabular model from a local CSV, build a SQLite API, or mount the saved model and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
 
 Version 0.6.0 adds time series forecasting with expanding-window backtests and dated predictions. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
 
-## Install from PyPI
+## Try the local model playground
+
+Use Python 3.11+ in a fresh virtual environment. From the source directory run
+
+```sh
+python -m pip install ".[ml,api]"
+python examples/site.py
+```
+
+The demo trains on the bundled hourly series and opens the site at `http://127.0.0.1:8000`. To test your own Forge model, add one call after training.
+
+```python
+from forgeai import ML
+
+model = ML("examples/churn.csv", "label", name="customer_churn").train(model="ensemble")
+model.create_site()
+```
+
+Keep the process running as you test. Ctrl+C stops it. Pass `open_browser=False` to print the URL without opening a tab. Use `port=0` for an automatically assigned port. In a notebook, keep the handle and close it when finished.
+
+```python
+site = model.create_site(port=0, block=False)
+print(site.url)
+# In a later cell
+site.close()
+```
+
+To open a saved model from the same working directory, run `forge site --model customer_churn`. Add `--revision DIGEST` to select an older fit. The site stays on that revision until you restart it. The CLI uses the saved snapshot alone, so feature importance appears only when the snapshot includes it.
+
+The page runs one example on load. Edit the generated fields and press Ctrl+Enter to predict, assign a cluster, inspect PCA coordinates or check an anomaly score. For forecasts, choose a horizon and inspect the chart with the arrow keys or switch to the table. Model details shows the recorded evaluation and any model comparison. Feature importance describes the fitted model across inputs.
+
+Run history keeps up to 50 results in tab memory. Restore a run to reuse its inputs. Reloading the tab clears previous runs. **View code** reproduces the displayed result against the running server. **Export** saves a run as JSON or a forecast as CSV. The site includes all browser assets and requires no external service. Review [local access and model metadata](SECURITY.md) before using sensitive data.
+
+## Previous PyPI release
+
+The published 0.6.0 package supports the earlier workflows. Use the local build above for `create_site()`.
 
 ```sh
 python -m pip install "forgeai-local[ml,api]==0.6.0"
@@ -28,7 +63,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -m forgeai serve --name ProjectManager --crud projects --model trained_model
 ```
 
-The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.6.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
+The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.6.1-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
 
 With the service running, open another PowerShell window.
 

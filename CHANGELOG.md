@@ -1,5 +1,11 @@
 # Release history
 
+## 0.6.1 · Local preview
+
+- Added `model.create_site()` for live fits and `forge site` for saved revisions across all six tasks.
+- Added a loopback-only playground with generated inputs, forecast charts and tables, evaluation metrics, run history, Python request examples and JSON or forecast CSV downloads.
+- Bundled the browser interface with the Python package. The existing `api` extra supplies the server. Ordinary API and export commands keep their browser-origin restrictions.
+
 ## 0.6.0 · Preview
 
 - Added regularly spaced, single-series forecasting via the SDK, CLI and HTTP API with last-value, drift, seasonal and lagged ridge models.
