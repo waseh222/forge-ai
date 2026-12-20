@@ -1,5 +1,11 @@
 # Release history
 
+## 0.5.0 · Preview
+
+- Added target-free K-Means, PCA and Isolation Forest to the SDK, CLI, typed workflow runtime, FastAPI and standalone Python exports.
+- Added held-out diagnostics, portable v5 snapshots, task parameter validation and numeric and mixed synthetic sensor datasets.
+- Reproduced all 29 prior benchmark revisions. See the [benchmark report](benchmarks/README.md), [release checks](docs/release.md) and [previous release](docs/v0.4.0-release.md).
+
 ## 0.4.0 · Local preview
 
 - Added Random Forest, Gradient Boosting and an equal-weight voting model for both tasks. Select one or compare all five families with `auto_ensemble`. Existing training and `auto` defaults are unchanged.

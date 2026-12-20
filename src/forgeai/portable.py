@@ -8,9 +8,9 @@ from pathlib import Path
 
 
 if __package__:
-    from .search_space import ENSEMBLES, EXTENDED, check_tree_budget, verify_report
+    from .search_space import ENSEMBLES, EXTENDED, UNSUPERVISED, check_tree_budget, unsupervised_options, verify_report
 else:  # Standalone export
-    from search_space import ENSEMBLES, EXTENDED, check_tree_budget, verify_report
+    from search_space import ENSEMBLES, EXTENDED, UNSUPERVISED, check_tree_budget, unsupervised_options, verify_report
 
 
 def number(value):
@@ -33,7 +33,10 @@ def dimensions(doc):
         if any(k in doc for k in ("task", "categories", "fill", "declared_categories")):
             raise ValueError
         return len(keys), len(keys)
-    if doc["format"] not in ("forge-linear-v2", "forge-tabular-v3", "forge-tabular-v4") or doc["task"] not in ("classification", "regression"):
+    if doc["format"] == "forge-tabular-v5":
+        if doc["task"] not in UNSUPERVISED:
+            raise ValueError
+    elif doc["format"] not in ("forge-linear-v2", "forge-tabular-v3", "forge-tabular-v4") or doc["task"] not in ("classification", "regression"):
         raise ValueError
     categories, fills = doc["categories"], doc["fill"]
     if not isinstance(categories, dict) or not isinstance(fills, dict) or fills.keys() != set(keys):
@@ -135,12 +138,95 @@ def validate_importance(doc, family):
         raise ValueError
 
 
+def validate_unsupervised(doc, width):
+    task, state, params = doc["task"], doc["state"], doc["parameters"]
+    metrics = doc["metrics"]
+    train, test = metrics["train_rows"], metrics["test_rows"]
+    if (doc["classes"] != [] or not isinstance(state, dict) or not isinstance(params, dict)
+            or any(k in doc for k in ("selection", "tree", "weights", "intercept", "ensemble", "importance"))
+            or type(train) is not int or type(test) is not int or min(train, test) < 2 or train + test > 100000
+            or doc["estimator"] != UNSUPERVISED[task] or params != unsupervised_options(task, **params)):
+        raise ValueError
+
+    def bounded(value, low=0, high=1):
+        return number(value) and low <= value <= high
+
+    def matrix(rows, n):
+        return isinstance(rows, list) and len(rows) == n and all(vector(r, width) for r in rows)
+
+    if task == "clustering":
+        k = params["n_clusters"]
+        silhouette = metrics["silhouette"]
+        if (set(state) != {"centers"} or k > train or not matrix(state["centers"], k)
+                or (silhouette is not None and not bounded(silhouette, -1))
+                or not bounded(metrics["inertia"], high=1e200)
+                or not bounded(metrics["mean_squared_distance"], high=1e200)):
+            raise ValueError
+    elif task == "dimensionality_reduction":
+        n = params["n_components"]
+        ratios = state["variance_ratios"]
+        if (set(state) != {"center", "components", "variance_ratios"} or n > min(train - 1, width)
+                or not vector(state["center"], width) or not matrix(state["components"], n)
+                or not vector(ratios, n) or min(ratios) < 0 or sum(ratios) > 1 + 1e-10
+                or not number(metrics["explained_variance_ratio"])
+                or not math.isclose(sum(ratios), metrics["explained_variance_ratio"], abs_tol=1e-10)
+                or not bounded(metrics["reconstruction_mse"], high=1e200)):
+            raise ValueError
+        for row in state["components"]:
+            if not math.isclose(math.hypot(*row), 1.0, abs_tol=1e-9):
+                raise ValueError
+    else:
+        count = metrics["anomaly_count"]
+        samples = min(train, 128)
+        norm = 1 if samples == 2 else 2 * (math.log(samples - 1) + 0.5772156649015329 - (samples - 1) / samples)
+        if (set(state) != {"trees", "normalizer", "threshold"}
+                or not isinstance(state["trees"], list) or len(state["trees"]) != 48
+                or not bounded(state["threshold"]) or not state["threshold"]
+                or not number(state["normalizer"]) or not math.isclose(state["normalizer"], norm)
+                or type(count) is not int or not 0 <= count <= test
+                or not bounded(metrics["mean_anomaly_score"]) or not bounded(metrics["anomaly_rate"])
+                or metrics["anomaly_rate"] != count / test):
+            raise ValueError
+        for tree in state["trees"]:
+            validate_tree(tree, width, math.ceil(math.log2(samples)))
+            if any(not bounded(node["value"], 0, 17) for node in tree if "value" in node):
+                raise ValueError
+
+
+def predict_unsupervised(doc, row):
+    state = doc["state"]
+    if doc["task"] == "clustering":
+        centers = state["centers"]
+        return min(range(len(centers)), key=lambda i: math.dist(row, centers[i]))
+    if doc["task"] == "dimensionality_reduction":
+        centered = [v - mean for v, mean in zip(row, state["center"])]
+        result = [sum(a * b for a, b in zip(centered, axis)) for axis in state["components"]]
+        if not all(map(math.isfinite, result)):
+            raise ValueError("PCA projection overflow. Check input scale.")
+        return result
+    depth = 0.0
+    for tree in state["trees"]:
+        depth += leaf(tree, row)
+    score = 2.0 ** (-depth / (len(state["trees"]) * state["normalizer"]))
+    # Treat roundoff at the training percentile as a tie.
+    threshold = state["threshold"]
+    if math.isclose(score, threshold, rel_tol=1e-15):
+        score = threshold
+    return {"score": score, "is_anomaly": score > threshold}
+
+
 def validate(doc: dict) -> dict:
     try:
         if not names(doc["features"], 1, 256):
             raise ValueError
         numeric, width = dimensions(doc)
         metrics = doc["metrics"]
+        if doc["format"] == "forge-tabular-v5":
+            if (not vector(doc["scale"], numeric) or any(v <= 0 for v in doc["scale"])
+                    or not vector(doc["mean"], numeric) or not re.fullmatch("[0-9a-f]{64}", doc["dataset_sha256"])):
+                raise ValueError
+            validate_unsupervised(doc, width)
+            return doc
         if doc.get("task") == "regression":
             if doc["classes"] != []:
                 raise ValueError
@@ -257,7 +343,7 @@ def predict_ensemble(parts, row, classes):
     return classes[votes.index(max(votes))] if classes else float(votes[0])
 
 
-def predict(doc, features: dict) -> str | float:
+def predict(doc, features: dict) -> str | float | int | list[float] | dict:
     keys = doc["features"]
     if not isinstance(features, dict) or features.keys() != set(keys):
         raise ValueError("Supply exactly the feature names listed in /schema.")
@@ -279,7 +365,11 @@ def predict(doc, features: dict) -> str | float:
             j = len(numeric)
             numeric.append((value - doc["mean"][j]) / doc["scale"][j])
     x = numeric + indicators
-    if "tree" in doc or "ensemble" in doc:
+    if doc.get("task") in ("clustering", "dimensionality_reduction"):
+        if not all(map(math.isfinite, x)):
+            raise ValueError("Non-finite transformed features. Check input scale.")
+        return predict_unsupervised(doc, x)
+    if "tree" in doc or "ensemble" in doc or doc.get("task") == "anomaly_detection":
         # sklearn routes on float32 inputs against double-precision thresholds.
         try:
             cast = struct.Struct(f"{len(x)}f")
@@ -288,6 +378,8 @@ def predict(doc, features: dict) -> str | float:
             raise ValueError("Tree inputs exceed the float32 range.") from exc
         if not all(map(math.isfinite, row)):
             raise ValueError("Tree inputs exceed the float32 range.")
+        if doc.get("task") == "anomaly_detection":
+            return predict_unsupervised(doc, row)
         if "ensemble" in doc:
             return predict_ensemble(doc["ensemble"], row, doc["classes"])
         return leaf(doc["tree"], row)

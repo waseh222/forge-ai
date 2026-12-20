@@ -26,9 +26,9 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from threadpoolctl import threadpool_limits
 
 if __package__:
-    from .search_space import DEFAULTS, ENSEMBLES, EXTENDED, check_tree_budget, plan, summarize
+    from .search_space import UNSUPERVISED, DEFAULTS, ENSEMBLES, EXTENDED, check_tree_budget, plan, summarize
 else:  # Standalone export
-    from search_space import DEFAULTS, ENSEMBLES, EXTENDED, check_tree_budget, plan, summarize
+    from search_space import UNSUPERVISED, DEFAULTS, ENSEMBLES, EXTENDED, check_tree_budget, plan, summarize
 
 MISSING = {"", "?", "na", "n/a", "nan", "null"}
 
@@ -60,8 +60,11 @@ def parse_cell(text, force_text, line):
 
 
 def read_csv(path, target, byte_limit, task="classification", categorical=()):
-    if task not in ("classification", "regression"):
-        raise ValueError("Choose task='classification' or task='regression'.")
+    unlabeled = task in UNSUPERVISED
+    if unlabeled and target is not None:
+        raise ValueError("Omit the target and supply only feature columns for unsupervised training.")
+    if not unlabeled and task not in ("classification", "regression"):
+        raise ValueError("Unknown learning task.")
     path = Path(path)
     if not path.is_file():
         raise ValueError(f"Choose an existing local CSV file: {path}")
@@ -74,12 +77,12 @@ def read_csv(path, target, byte_limit, task="classification", categorical=()):
         raise ValueError("CSV size changed during loading. Retry with a stable input.")
     rows = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
     columns = [s.strip() for s in next(rows, [])]
-    if (not 2 <= len(columns) <= 257 or len(set(columns)) != len(columns)
+    if (not 1 <= len(columns) - int(not unlabeled) <= 256 or len(set(columns)) != len(columns)
             or not all(1 <= len(s) <= 128 and s.isprintable() for s in columns)):
-        raise ValueError("Provide unique nonempty headers, one target and 1–256 features.")
-    if target not in columns:
+        raise ValueError("Provide unique nonempty headers and 1–256 features.")
+    if not unlabeled and target not in columns:
         raise ValueError(f"Target {target!r} missing. Choose from {columns}.")
-    index = columns.index(target)
+    index = None if unlabeled else columns.index(target)
     names = [s for s in columns if s != target]
     if (not isinstance(categorical, (list, tuple)) or any(k not in names for k in categorical)
             or len(set(categorical)) != len(categorical)):
@@ -93,8 +96,8 @@ def read_csv(path, target, byte_limit, task="classification", categorical=()):
         line = rows.line_num
         if len(row) != len(columns):
             raise ValueError(f"CSV line {line}: expected {len(columns)} fields.")
-        label = parse_cell(row.pop(index), task == "classification", line)
-        if label is None:
+        label = None if unlabeled else parse_cell(row.pop(index), task == "classification", line)
+        if not unlabeled and label is None:
             raise ValueError(f"CSV line {line}: missing target label. Targets cannot be imputed.")
         if task == "regression" and not isinstance(label, float):
             raise ValueError(f"CSV line {line}: regression needs a finite numeric target.")
@@ -109,6 +112,10 @@ def read_csv(path, target, byte_limit, task="classification", categorical=()):
     for j, name in enumerate(names):
         if groups and all(x[j] is None for x in groups):
             raise ValueError(f"Cannot encode entirely missing feature {name!r}. Remove it or supply values.")
+    if unlabeled:
+        if len(groups) < 4:
+            raise ValueError("Unsupervised tasks need at least four distinct feature rows for a holdout.")
+        return Table(names, groups, hashlib.sha256(raw).hexdigest(), task, tuple(categorical))
     if task == "classification":
         counts = Counter(ys[0] for ys in groups.values())
         if not 2 <= len(counts) <= 64 or min(counts.values()) < 2:
@@ -139,7 +146,7 @@ def split(data, seed, test_size):
         key = labels[0] if data.task == "classification" else None
         strata.setdefault(key, []).append(vector)
     train, test = [], []
-    minimum = 2 if data.task == "regression" else 1
+    minimum = 1 if data.task == "classification" else 2
     for i, vectors in enumerate(strata.values()):
         size = max(minimum, min(len(vectors) - minimum, round(len(vectors) * test_size)))
         left, right = train_test_split(vectors, test_size=size, random_state=(seed + i) % 2**32)

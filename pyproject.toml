@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "forgeai-local"
-version = "0.4.0"
+version = "0.5.0"
 description = "Local tabular ML, persistent REST resources and portable prediction APIs"
-readme = "README.md"
+readme = "PYPI.md"
 requires-python = ">=3.11"
 dependencies = ["packaging>=24,<28"]
 
@@ -14,6 +14,11 @@ dependencies = ["packaging>=24,<28"]
 ml = ["numpy>=1.24,<3", "scikit-learn>=1.6,<2", "threadpoolctl>=3.5,<4"]
 api = ["fastapi>=0.163.2,<1", "pydantic>=2.10,<3", "starlette>=1.6,<2", "uvicorn>=0.35,<1", "httpx2>=2.1,<3"]
 dev = ["pytest>=8,<10", "psutil>=6,<8"]
+
+[project.urls]
+Homepage = "https://github.com/waseh222/forge-ai"
+Issues = "https://github.com/waseh222/forge-ai/issues"
+Changelog = "https://github.com/waseh222/forge-ai/blob/main/CHANGELOG.md"
 
 [project.scripts]
 forge = "forgeai.cli:main"

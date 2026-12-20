@@ -8,7 +8,7 @@ from pathlib import Path
 from . import API, ML, Settings, __version__
 from .adapters import builtins
 from .store import load
-from .search_space import EXTENDED
+from .search_space import EXTENDED, UNSUPERVISED
 
 
 def grid_json(value):
@@ -26,14 +26,14 @@ def parse(argv):
     sub.add_parser("doctor", help="Check installed adapter dependencies")
     train = argparse.ArgumentParser(add_help=False)
     train.add_argument("csv", type=Path)
-    train.add_argument("--target", required=True)
-    train.add_argument("--task", choices=["classification", "regression"], default="classification")
+    train.add_argument("--target", help="Required for classification and regression. Omit for target-free tasks.")
+    train.add_argument("--task", choices=["classification", "regression", *UNSUPERVISED], default="classification")
     train.add_argument("--categorical", action="append", default=[], metavar="COLUMN",
                        help="Force a feature to be read as text. Repeat for multiple columns.")
     train.add_argument("--name", default="trained_model")
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--cv", type=int, help="2–10 development folds, 3 by default during search")
-    train.add_argument("--model", choices=["default", "auto", "logistic", "ridge", "tree", *EXTENDED],
+    train.add_argument("--model", choices=["default", "auto", "logistic", "ridge", "tree", *EXTENDED, *UNSUPERVISED.values()],
                        default="default", help="auto compares linear and tree, auto_ensemble compares all five families")
     train.add_argument("--tune", action="store_true", help="Try multiple parameter values")
     train.add_argument("--max-trials", type=int, default=6, help="Candidate cap, 1–12")
@@ -41,6 +41,9 @@ def parse(argv):
     train.add_argument("--grid", type=grid_json, help='Override values, e.g. {"ridge":[0.1,1,5]}')
     sub.add_parser("cross-validate", parents=[train], help="Score folds without publishing a model")
     train = sub.add_parser("train", parents=[train], help="Train, score and save a local model")
+    train.add_argument("--n-clusters", type=int, help="K-Means cluster count, 2–64")
+    train.add_argument("--n-components", type=int, help="PCA dimensions, 1–64")
+    train.add_argument("--contamination", type=float, help="Isolation Forest training fraction, (0, 0.5]")
     train.add_argument("--export", type=Path, help="Write standalone scikit-learn source")
     for name in ("inspect", "test", "serve", "export"):
         p = sub.add_parser(name, help={"inspect": "Inspect a model snapshot", "test": "Smoke-test declared routes",
@@ -74,16 +77,25 @@ def main(argv=None) -> int:
             if a.command == "cross-validate":
                 print(json.dumps(model.cross_validate(**options), indent=2, allow_nan=False))
                 return 0
-            model.train(**options)
+            model.train(**options, n_clusters=a.n_clusters, n_components=a.n_components,
+                        contamination=a.contamination)
             result = dict(task=model.task, metrics=model.evaluate(), revision=model.revision, trace=model.runtime.trace)
             if model.selection is not None:
                 result["selection"] = model.selection
-            result["importance"] = model.importance_report
+            if a.task in UNSUPERVISED:
+                result.update(estimator=UNSUPERVISED[a.task], parameters=model.parameters)
+            else:
+                result["importance"] = model.importance_report
             if a.export:
                 result["export"] = str(model.export_code(directory=a.export))
         elif a.command == "inspect":
             doc, revision = load(settings.root, a.model, a.revision)
             result = {k: doc[k] for k in ("features", "classes", "metrics", "dataset_sha256", "sklearn")}
+            if "parameters" in doc:
+                result.update(estimator=doc["estimator"], parameters=doc["parameters"])
+                for key in ("threshold", "variance_ratios"):
+                    if key in doc["state"]:
+                        result[key] = doc["state"][key]
             if "selection" in doc:
                 result["selection"] = doc["selection"]
             if "importance" in doc:

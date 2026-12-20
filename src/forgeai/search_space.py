@@ -110,3 +110,32 @@ def verify_report(task, report, train_rows):
     rebuilt = summarize(normalized, candidates, [t["scores"] for t in report["trials"]], sizes)
     if rebuilt != report:
         raise ValueError("Inconsistent selection results.")
+
+
+UNSUPERVISED = {"clustering": "kmeans", "dimensionality_reduction": "pca",
+                "anomaly_detection": "isolation_forest"}
+
+
+def unsupervised_options(task, model="default", *, n_clusters=None, n_components=None, contamination=None):
+    """Validate user options and persisted settings with the same rules."""
+    family = UNSUPERVISED[task]
+    if model not in ("default", family):
+        raise ValueError(f"Use model={family!r} for task={task!r}.")
+    if ((n_clusters is not None and family != "kmeans")
+            or (n_components is not None and family != "pca")
+            or (contamination is not None and family != "isolation_forest")):
+        raise ValueError("Choose only the parameter for this task.")
+    if family == "kmeans":
+        k = 3 if n_clusters is None else n_clusters
+        if type(k) is not int or not 2 <= k <= 64:
+            raise ValueError("n_clusters must be an integer from 2 to 64.")
+        return {"n_clusters": k}
+    if family == "pca":
+        n = 2 if n_components is None else n_components
+        if type(n) is not int or not 1 <= n <= 64:
+            raise ValueError("n_components must be an integer from 1 to 64.")
+        return {"n_components": n}
+    fraction = 0.05 if contamination is None else contamination
+    if type(fraction) is not float or not 0 < fraction <= 0.5:
+        raise ValueError("contamination must be a fraction in (0, 0.5].")
+    return {"contamination": fraction}

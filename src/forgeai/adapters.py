@@ -2,7 +2,7 @@ from .engine import Adapter, Operation, Registry
 
 
 def _sklearn():
-    from . import training
+    from . import training, unsupervised
 
     def read(ctx):
         return training.read_csv(ctx.path, ctx.target, ctx.settings.csv_limit, ctx.task, ctx.categorical)
@@ -18,7 +18,16 @@ def _sklearn():
     def encode(ctx, table, fitted, scores, selection=None):
         return training.make_artifact(table, fitted, scores, ctx.settings.seed, ctx.settings.test_size, selection)
 
-    return {"read": read, "fit": train, "evaluate": lambda ctx, fit: training.evaluate(fit),
+    def discover(ctx, table):
+        s = ctx.settings
+        return unsupervised.fit(table, s.seed, s.test_size, s.max_workers, ctx.options)
+
+    def snapshot(ctx, table, fitted, scores):
+        s = ctx.settings
+        return unsupervised.make_artifact(table, fitted, scores, s.seed, s.test_size, ctx.options)
+
+    return {"discover": discover, "diagnose": lambda ctx, fit: unsupervised.evaluate(fit),
+            "snapshot": snapshot, "read": read, "fit": train, "evaluate": lambda ctx, fit: training.evaluate(fit),
             "encode": encode, "select": select, "refit": train, "encode_selected": encode}
 
 
@@ -40,8 +49,11 @@ def _web():
 
 def builtins() -> Registry:
     registry = Registry()
-    registry.register(Adapter("sklearn", "4", (
+    registry.register(Adapter("sklearn", "5", (
         Operation("read", (), "table", ("csv.read",)),
+        Operation("discover", ("table",), "unsupervised"),
+        Operation("diagnose", ("unsupervised",), "metrics"),
+        Operation("snapshot", ("table", "unsupervised", "metrics"), "predictor"),
         Operation("select", ("table",), "selection"),
         Operation("refit", ("table", "selection"), "fitted"),
         Operation("encode_selected", ("table", "fitted", "metrics", "selection"), "predictor"),
@@ -49,12 +61,12 @@ def builtins() -> Registry:
         Operation("evaluate", ("fitted",), "metrics"),
         Operation("encode", ("table", "fitted", "metrics"), "predictor"),
     ), ("numpy>=1.24,<3", "scikit-learn>=1.6,<2", "threadpoolctl>=3.5,<4"),
-        "CPU, in-memory, bounded CSV", "Linear models, trees, random forests, gradient boosting and voting", _sklearn), trusted=True)
-    registry.register(Adapter("store", "4", (
+        "CPU, in-memory, bounded CSV", "Linear models, trees, random forests, gradient boosting, voting, K-Means, PCA and Isolation Forest", _sklearn), trusted=True)
+    registry.register(Adapter("store", "5", (
         Operation("save", ("predictor",), "revision", ("model.write",)),
         Operation("load", (), "snapshot", ("model.read",)),
     ), (), "Local filesystem", "4 MiB JSON revisions, trusted root", _storage), trusted=True)
-    registry.register(Adapter("fastapi", "4", (
+    registry.register(Adapter("fastapi", "5", (
         Operation("crud", (), "asgi", ("sqlite.write",)),
         Operation("prediction", ("snapshot",), "asgi"),
         Operation("combined", ("snapshot",), "asgi", ("sqlite.write",)),

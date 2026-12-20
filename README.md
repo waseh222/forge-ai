@@ -1,8 +1,8 @@
-# Forge AI ∞ • 0.4.0
+# Forge AI ∞ • 0.5.0
 
-Train a local CSV classifier or regressor, build a SQLite API, or mount the saved model and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
+Train a supervised or unsupervised model from a local CSV, build a SQLite API, or mount the saved model and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
 
-Version 0.4.0 adds Random Forest, Gradient Boosting, equal-weight voting and feature importance to classification and regression. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
+Version 0.5.0 adds K-Means clustering, principal component analysis (PCA) and Isolation Forest anomaly detection. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
 
 ## First run
 
@@ -19,7 +19,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -m forgeai serve --name ProjectManager --crud projects --model trained_model
 ```
 
-The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.4.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
+The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.5.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
 
 With the service running, open another PowerShell window.
 
@@ -33,6 +33,59 @@ Invoke-RestMethod "$base/predict" -Method Post -ContentType application/json -Bo
 ```
 
 Stop with Ctrl+C. Restart the same service from the same directory to retrieve saved projects. Use `/openapi.json` for the complete route contract. No browser assets are fetched.
+
+## Learn from an unlabeled CSV
+
+Use a CSV containing **only input features**. Remove outcomes, identifiers and any benchmark labels first. Every column participates in the fit. Set `task` explicitly and omit `target`. The following example starts at the repository root.
+
+```python
+from forgeai import ML
+
+csv = "examples/sensors-mixed.csv"
+row = {"level": 15, "load": None, "heat": 72, "vibration": 7, "mode": "idle"}
+
+groups = ML(csv, task="clustering", name="groups").train(n_clusters=3)
+axes = ML(csv, task="dimensionality_reduction", name="axes").train(n_components=2)
+alerts = ML(csv, task="anomaly_detection", name="alerts").train(contamination=0.05)
+
+print(groups.predict(row))
+print(axes.transform(row))
+print(alerts.predict(row))
+print(alerts.evaluate())
+```
+
+| Task | Model | Parameter and default | Result of predict |
+|---|---|---|---|
+| `clustering` | `kmeans` | `n_clusters=3`, integer 2–64 | Zero-based cluster ID. IDs can change after retraining. |
+| `dimensionality_reduction` | `pca` | `n_components=2`, integer 1–64 | Ordered list of coordinates, also available via `transform` |
+| `anomaly_detection` | `isolation_forest` | `contamination=0.05`, greater than zero and at most 0.5 | Object with `score` and `is_anomaly`. Higher scores indicate more unusual rows. |
+
+The same options work in the CLI. A task selects its estimator automatically. An explicit `--model` must match the task.
+
+```powershell
+& $py -m forgeai train examples/sensors-mixed.csv --task clustering --n-clusters 3 --name groups
+& $py -m forgeai train examples/sensors-mixed.csv --task dimensionality_reduction --n-components 2 --name axes
+& $py -m forgeai train examples/sensors-mixed.csv --task anomaly_detection --contamination 0.05 --name alerts --export native-alerts-trainer
+& $py -m forgeai inspect --model alerts
+& $py -m forgeai test --model alerts --crud projects
+& $py -m forgeai export native-alerts-server --model alerts --crud projects
+& $py -m forgeai serve --model alerts --port 8001
+```
+
+In another PowerShell window, inspect the decision threshold and score a new observation.
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:8001/schema"
+Invoke-RestMethod "http://127.0.0.1:8001/predict" -Method Post -ContentType application/json -Body '{"features":{"level":15,"load":null,"heat":72,"vibration":7,"mode":"idle"}}'
+```
+
+### Interpret evaluate()
+
+- **K-Means** reports training inertia and held-out mean squared distance to the nearest centroid. The silhouette score measures separation on up to 1,000 seeded holdout rows. It is null when the sample has fewer than two labels or one label per row. Use at most as many clusters as distinct encoded training rows.
+- **PCA** reports the fraction of training variance retained and mean squared reconstruction error per encoded holdout cell. Inspect individual variance ratios with `forge inspect`. Components cannot exceed encoded width or the training row count minus one. Constant or redundant features can yield near-zero variance along later axes.
+- **Isolation Forest** reports the holdout count, fraction flagged and mean anomaly score. The score equals the negative of scikit-learn's score_samples. Use `alerts.anomaly_score(row)` for the number alone. The threshold comes from the training distribution. Ties stay unflagged. Scores are not probabilities and the flag rate cannot establish accuracy. Investigate unusual rows before acting.
+
+Each task requires at least four distinct rows. Identical inputs stay together during the seeded split. Scaling, imputation and one-hot encoding use training rows only. Encoded features determine distances, so review the effects of highly correlated features, identifiers and rare categories. The holdout assumes independent observations. Use supervised tasks for cross-validation, automatic model selection and feature importance. [Run the example](examples/unsupervised.py) or [review the benchmarks](benchmarks/README.md).
 
 ## Train an ensemble and inspect feature importance
 
@@ -156,7 +209,7 @@ The regression response contains a numeric `prediction`. Evaluation returns MAE 
 - Empty CSV fields and the case-insensitive markers `?`, `NA`, `N/A`, `NaN`, `null` indicate missing values. These tokens are reserved. Missing targets and features entirely absent from training fail with an error.
 - A training median fills each missing number before scaling. A training mode fills each missing category before one-hot encoding. Unknown categories set all indicators for that field to zero.
 - Always supply every feature name. Use Python `None` or JSON `null` for missing feature values. Use strings for categories and finite numbers for numeric values. GET /schema reports the task, feature names, category columns, null support and class labels. The native pipeline takes rows in CSV feature order with missing entries represented by `None`.
-- Ordinary training still writes `forge-linear-v2` snapshots. Original CV and `auto` choices retain `forge-tabular-v3`. The four new model choices write `forge-tabular-v4`, including when `auto_ensemble` selects linear or tree. Version 0.4.0 reads v1 through v4. Earlier releases cannot read v4. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
+- Ordinary training still writes `forge-linear-v2` snapshots. Original CV and `auto` choices retain `forge-tabular-v3`. The four new model choices write `forge-tabular-v4`, including when `auto_ensemble` selects linear or tree. Unsupervised fits write `forge-tabular-v5`. Version 0.5.0 reads v1 through v5. Earlier releases cannot read v5. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
 
 See [mixed classification](examples/mixed.py) and [regression with a project API](examples/regression.py).
 

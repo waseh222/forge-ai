@@ -1,0 +1,5 @@
+include README.md CHANGELOG.md SECURITY.md CONTRIBUTING.md requirements-windows-py311.txt
+recursive-include examples *.csv *.py *.json
+recursive-include tests *.py *.json
+recursive-include docs *.txt *.md
+recursive-include benchmarks *.py *.md *.json

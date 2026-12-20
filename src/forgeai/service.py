@@ -91,7 +91,7 @@ def build_service(title, resources, database, model=None, predict=None):
     if token is not None and (len(token) < 24 or not token.isascii() or not token.isprintable()
                               or any(c.isspace() for c in token)):
         raise ValueError("Set FORGE_TOKEN to at least 24 visible ASCII characters without spaces.")
-    app = FastAPI(title=title, version="0.4.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title=title, version="0.5.0", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.exception_handler(RequestValidationError)
@@ -133,6 +133,11 @@ def build_service(title, resources, database, model=None, predict=None):
     if model is not None:
         @app.get("/schema")
         def schema():
+            if model.get("format") == "forge-tabular-v5":
+                return {"features": model["features"], "classes": [], "task": model["task"], "nullable": True,
+                        "estimator": model["estimator"], "parameters": model["parameters"],
+                        "categorical": [k for k in model["features"] if k in model["categories"]],
+                        **{k: model["state"][k] for k in ("threshold", "variance_ratios") if k in model["state"]}}
             return {"features": model["features"], "classes": model["classes"],
                     "task": model.get("task", "classification"), "nullable": "fill" in model,
                     "estimator": model.get("selection", {}).get("best_model",
@@ -145,7 +150,7 @@ def build_service(title, resources, database, model=None, predict=None):
                 return model["importance"]
 
         @app.post("/predict")
-        def infer(item: Sample) -> dict[str, str | float]:
+        def infer(item: Sample) -> dict[str, str | float | int | list[float] | dict[str, float | bool]]:
             try:
                 return {"prediction": predict(model, item.features)}
             except ValueError as exc:
@@ -200,6 +205,15 @@ def smoke(app, resources, model):
             if model.get("task") == "regression":
                 if type(value) is not float or not math.isfinite(value):
                     raise RuntimeError("Invalid regression prediction.")
+            elif model.get("task") == "clustering":
+                if type(value) is not int or not 0 <= value < model["parameters"]["n_clusters"]:
+                    raise RuntimeError("Invalid cluster.")
+            elif model.get("task") == "dimensionality_reduction":
+                if len(value) != model["parameters"]["n_components"] or not all(map(math.isfinite, value)):
+                    raise RuntimeError("Invalid PCA coordinates.")
+            elif model.get("task") == "anomaly_detection":
+                if type(value["is_anomaly"]) is not bool or not 0 <= value["score"] <= 1:
+                    raise RuntimeError("Invalid anomaly result.")
             elif value not in model["classes"]:
                 raise RuntimeError("Invalid prediction class.")
             expect(client.post("/predict", json={"features": {}}), 422)

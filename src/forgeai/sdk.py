@@ -9,7 +9,7 @@ from .adapters import builtins
 from .config import Settings, configure, current, identifier
 from .engine import Runtime, Step, Workflow
 from .portable import predict
-from .search_space import plan
+from .search_space import UNSUPERVISED, plan, unsupervised_options
 
 TRAIN = Workflow((
     Step("data", "sklearn.read"),
@@ -17,6 +17,14 @@ TRAIN = Workflow((
     Step("metrics", "sklearn.evaluate", ("fit",)),
     Step("model", "sklearn.encode", ("data", "fit", "metrics")),
     Step("revision", "store.save", ("model",)),
+))
+
+
+DISCOVER = Workflow((TRAIN.steps[0],
+    Step("fit", "sklearn.discover", ("data",)),
+    Step("metrics", "sklearn.diagnose", ("fit",)),
+    Step("model", "sklearn.snapshot", ("data", "fit", "metrics")),
+    TRAIN.steps[4],
 ))
 
 
@@ -32,7 +40,7 @@ SEARCH = Workflow((*VALIDATE.steps,
 @dataclass(frozen=True)
 class SearchContext:
     path: Path
-    target: str
+    target: str | None
     task: str
     categorical: tuple[str, ...]
     settings: Settings
@@ -43,11 +51,16 @@ class SearchContext:
 class ML:
     workflow = TRAIN
 
-    def __init__(self, path: str | Path, target: str, *, name: str = "trained_model",
+    def __init__(self, path: str | Path, target: str | None = None, *, name: str = "trained_model",
                  settings: Settings | None = None, task: str = "classification",
                  categorical: list[str] | tuple[str, ...] = ()):
-        if task not in ("classification", "regression"):
-            raise ValueError("Choose task='classification' or task='regression'.")
+        if task in UNSUPERVISED:
+            if target is not None:
+                raise ValueError("Omit target and supply only features for this task.")
+        elif task not in ("classification", "regression"):
+            raise ValueError(f"Choose a supervised task or one of {tuple(UNSUPERVISED)}.")
+        elif target is None:
+            raise ValueError("A target is required for classification and regression.")
         if not isinstance(categorical, (tuple, list)):
             raise ValueError("Use a list of categorical feature names.")
         self.task = task
@@ -62,6 +75,8 @@ class ML:
         self._native = None
 
     def _search(self, workflow, cv, model, tune, scoring, max_trials, grid):
+        if self.task in UNSUPERVISED:
+            raise ValueError("Cross-validation and model search require a supervised task.")
         options, _ = plan(self.task, cv=cv, model=model, tune=tune, scoring=scoring,
                           max_trials=max_trials, grid=grid)
         ctx = SearchContext(self.path, self.target, self.task, self.categorical,
@@ -76,9 +91,22 @@ class ML:
         return self._search(VALIDATE, cv, model, tune, scoring, max_trials, grid)["selection"]
 
     def train(self, *, cv: int | None = None, model: str = "default", tune: bool = False,
-              scoring: str | None = None, max_trials: int = 6, grid: dict | None = None) -> Self:
-        """Opt into CV with cv, model, tune, scoring or a grid. Default training remains one fit."""
-        if (cv is None and model == "default" and tune is False and scoring is None
+              scoring: str | None = None, max_trials: int = 6, grid: dict | None = None,
+              n_clusters: int | None = None, n_components: int | None = None,
+              contamination: float | None = None) -> Self:
+        """Fit one model or opt into supervised cross-validation and search."""
+        if self.task in UNSUPERVISED:
+            if (cv is not None or tune is not False or scoring is not None or grid is not None
+                    or type(max_trials) is not int or max_trials != 6):
+                raise ValueError("Cross-validation and tuning require a supervised task.")
+            options = unsupervised_options(self.task, model, n_clusters=n_clusters,
+                                           n_components=n_components, contamination=contamination)
+            ctx = SearchContext(self.path, None, self.task, self.categorical, self.settings, self.name, options)
+            result = self.runtime.run(DISCOVER, ctx)
+            self.workflow = DISCOVER
+        elif any(v is not None for v in (n_clusters, n_components, contamination)):
+            raise ValueError("Unsupervised parameters require an unsupervised task.")
+        elif (cv is None and model == "default" and tune is False and scoring is None
                 and grid is None and type(max_trials) is int and max_trials == 6):
             result = self.runtime.run(TRAIN, self)
             self.workflow = TRAIN
@@ -104,14 +132,22 @@ class ML:
         """Copy of the most recently trained model's CV report, if requested."""
         return deepcopy(self._trained().get("selection"))
 
+    @property
+    def parameters(self) -> dict:
+        """Return fitted task settings, including defaults."""
+        doc = self._trained()
+        return deepcopy(doc.get("parameters", doc.get("selection", {}).get("best_params", {})))
+
     def evaluate(self) -> dict:
-        """Return the held-out metrics measured during the last successful train()."""
+        """Return diagnostics measured during the last successful train()."""
         return dict(self._trained()["metrics"])
 
     @property
     def importance_report(self) -> dict:
         """Method and per-column normalized scores for the most recent successful fit."""
         doc = self._trained()
+        if self.task in UNSUPERVISED:
+            raise ValueError("Feature importance requires a supervised model.")
         if "importance" in doc:
             return deepcopy(doc["importance"])
         from .training import feature_summary
@@ -120,6 +156,8 @@ class ML:
     def feature_importance(self, method: str = "native", *, repeats: int = 5) -> dict[str, float]:
         """Rank original columns using fitted parameters or held-out permutation scores."""
         doc = self._trained()
+        if self.task in UNSUPERVISED:
+            raise ValueError("Feature importance requires a supervised model.")
         from . import training
         if method == "native":
             values = self.importance_report["values"]
@@ -134,7 +172,17 @@ class ML:
             raise ValueError("Use method='native' or 'permutation'.")
         return dict(sorted(values.items(), key=lambda pair: (-pair[1], pair[0])))
 
-    def predict(self, features: dict) -> str | float:
+    def transform(self, features: dict) -> list[float]:
+        if self.task != "dimensionality_reduction":
+            raise ValueError("transform requires a dimensionality_reduction model.")
+        return self.predict(features)
+
+    def anomaly_score(self, features: dict) -> float:
+        if self.task != "anomaly_detection":
+            raise ValueError("anomaly_score requires an anomaly_detection model.")
+        return self.predict(features)["score"]
+
+    def predict(self, features: dict) -> str | float | int | list[float] | dict:
         return predict(self._trained(), features)
 
     def export_code(self, target: str = "sklearn", directory: str | Path = "native-ml") -> Path:

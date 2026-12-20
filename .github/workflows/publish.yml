@@ -1,0 +1,32 @@
+name: Publish verified 0.5.0 distributions to PyPI
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publish:
+    if: github.repository == 'waseh222/forge-ai' && github.ref == 'refs/tags/v0.5.0'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Fetch the tested release and verify its distributions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v0.5.0 --repo waseh222/forge-ai --pattern SHA256SUMS.txt --pattern 'forgeai_local-0.5.0*'
+          mkdir dist
+          for file in forgeai_local-0.5.0-py3-none-any.whl forgeai_local-0.5.0.tar.gz
+          do
+            expected=$(awk -v file="$file" '$2==file {print $1}' SHA256SUMS.txt)
+            [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+            printf '%s  %s\n' "$expected" "$file" | sha256sum --check -
+            mv "$file" dist/
+          done
+      - name: Upload using PyPI Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          skip-existing: true

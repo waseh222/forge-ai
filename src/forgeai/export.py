@@ -28,12 +28,14 @@ def export_training(directory, target, settings, model):
                   seed=model["seed"], test_size=model["test_size"],
                   byte_limit=settings.csv_limit, max_workers=settings.max_workers,
                   expected_metrics=model["metrics"], dataset_sha256=model["dataset_sha256"])
+    if "parameters" in model:
+        config["parameters"] = model["parameters"]
     if "selection" in model:
         config["search"] = model["selection"]["options"]
         config["expected_winner"] = [model["selection"]["best_model"], model["selection"]["best_params"]]
     if "importance" in model:
         config["expected_importance"] = model["importance"]
-    return _emit(directory, "sklearn", ["training.py", "search_space.py"], config, {
+    return _emit(directory, "sklearn", ["training.py", "search_space.py", "unsupervised.py"], config, {
         "train.py": TRAIN_SCRIPT, "test_train.py": TRAIN_TEST,
         "README.md": """# Native tabular training recipe
 
@@ -46,7 +48,8 @@ Use the original task and column types. Missing inputs use training medians or m
 When config.json contains search, training repeats the bounded fold comparison on development
 rows before refitting and evaluating once on the holdout. The test checks the winning specification.
 Ensemble runs also verify feature importance grouped by the original input columns.
-The fit function in training.py returns the fitted
+For target-free tasks use only feature columns. The target setting is null.
+The fit function in training.py or unsupervised.py returns the fitted
 scikit-learn pipeline as its first result. No Forge installation is required.
 """ })
 
@@ -63,6 +66,7 @@ POST a JSON object with name and optional description to a configured collection
 For prediction, GET /schema and POST a features object with all listed fields to /predict.
 Use strings for categorical columns, numbers otherwise, and null for missing values when nullable.
 Unseen categories give all-zero indicators. Regression returns a number.
+Version 5 returns a cluster number, PCA coordinates, or an object with score and is_anomaly.
 For version 4 snapshots, GET /schema/importance reports model-derived scores by input column.
 The scores describe this fitted model and do not establish causes.
 The service starts with an independent SQLite file when collections are enabled.
@@ -91,6 +95,11 @@ def train(csv_path):
     data = read_csv(csv_path, settings["target"], settings["byte_limit"],
                     settings["task"], settings["categorical"])
     seed, fraction = settings["seed"], settings["test_size"]
+    if "parameters" in settings:
+        import unsupervised
+        options = settings["parameters"]
+        fitted = unsupervised.fit(data, seed, fraction, settings["max_workers"], options)
+        return unsupervised.make_artifact(data, fitted, unsupervised.evaluate(fitted), seed, fraction, options)
     selection = None
     if "search" in settings:
         selection = cross_validate(data, seed, fraction, settings["max_workers"], **settings["search"])
