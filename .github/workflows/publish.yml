@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'waseh222/forge-ai' && github.ref == 'refs/tags/v0.5.0'
+    if: github.repository == 'waseh222/forge-ai' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -17,15 +17,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release download v0.5.0 --repo waseh222/forge-ai --pattern SHA256SUMS.txt --pattern 'forgeai_local-0.5.0*'
           mkdir dist
-          for file in forgeai_local-0.5.0-py3-none-any.whl forgeai_local-0.5.0.tar.gz
-          do
-            expected=$(awk -v file="$file" '$2==file {print $1}' SHA256SUMS.txt)
-            [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
-            printf '%s  %s\n' "$expected" "$file" | sha256sum --check -
-            mv "$file" dist/
-          done
+          gh release download v0.5.0 --repo waseh222/forge-ai --dir dist \
+            --pattern forgeai_local-0.5.0-py3-none-any.whl --pattern forgeai_local-0.5.0.tar.gz
+          cd dist
+          sha256sum --check --strict - <<'CHECKSUMS'
+          dc8cc3cc4fe0982cc7272268a81c16b8255579c6bd411f0da8606b0b7ac9209d  forgeai_local-0.5.0-py3-none-any.whl
+          c2a62ad9aeefcb6d68bca91682814c68ef19af875f275ad016a36f35cad41da1  forgeai_local-0.5.0.tar.gz
+          CHECKSUMS
       - name: Upload using PyPI Trusted Publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
