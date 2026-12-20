@@ -1,6 +1,6 @@
 # Release history
 
-## 0.6.1 · Local preview
+## 0.6.1 · Local model playground
 
 - Added `model.create_site()` for live fits and `forge site` for saved revisions across all six tasks.
 - Added a loopback-only playground with generated inputs, forecast charts and tables, evaluation metrics, run history, Python request examples and JSON or forecast CSV downloads.

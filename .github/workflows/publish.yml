@@ -1,4 +1,4 @@
-name: Publish verified 0.6.0 distributions to PyPI
+name: Publish verified 0.6.1 distributions to PyPI
 on:
   workflow_dispatch:
 permissions:
@@ -18,12 +18,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir dist
-          gh release download v0.6.0 --repo waseh222/forge-ai --dir dist \
-            --pattern forgeai_local-0.6.0-py3-none-any.whl --pattern forgeai_local-0.6.0.tar.gz
+          gh release download v0.6.1 --repo waseh222/forge-ai --dir dist \
+            --pattern forgeai_local-0.6.1-py3-none-any.whl --pattern forgeai_local-0.6.1.tar.gz
           cd dist
           sha256sum --check --strict - <<'CHECKSUMS'
-          09c69e0e42e81305fc99d0cde34ce78652b2b0257f01d6dbc52689da29a9ab8d  forgeai_local-0.6.0-py3-none-any.whl
-          3f314e3b6d9686bc2e656b395d98e07ff4f9054b71c401fb87168fff43745372  forgeai_local-0.6.0.tar.gz
+          2b9f652115fcac7e207dd405c6f70b109c40acced91c48f5b53036ccb4d60d49  forgeai_local-0.6.1-py3-none-any.whl
+          8dcc99ebfa972ca4c983ceb3cbe8987a2d3ef6f20b9c1d0a847dd25e69b4cef8  forgeai_local-0.6.1.tar.gz
           CHECKSUMS
       - name: Upload using PyPI Trusted Publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086

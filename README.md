@@ -1,15 +1,23 @@
-# Forge AI ∞ • 0.6.1 local preview
+# Forge AI ∞ • 0.6.1
 
 Forecast a time series, train a tabular model from a local CSV, build a SQLite API, or mount the saved model and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
 
-Version 0.6.0 adds time series forecasting with expanding-window backtests and dated predictions. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
+Version 0.6.1 adds an interactive localhost playground for all six model tasks. Forge targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
+
+## Install from PyPI
+
+Use a fresh Python 3.11+ virtual environment.
+
+```sh
+python -m pip install "forgeai-local[ml,api]==0.6.1"
+forge doctor
+```
 
 ## Try the local model playground
 
-Use Python 3.11+ in a fresh virtual environment. From the source directory run
+After installation, run the bundled demo from the repository root.
 
 ```sh
-python -m pip install ".[ml,api]"
 python examples/site.py
 ```
 
@@ -37,18 +45,7 @@ The page runs one example on load. Edit the generated fields and press Ctrl+Ente
 
 Run history keeps up to 50 results in tab memory. Restore a run to reuse its inputs. Reloading the tab clears previous runs. **View code** reproduces the displayed result against the running server. **Export** saves a run as JSON or a forecast as CSV. The site includes all browser assets and requires no external service. Review [local access and model metadata](SECURITY.md) before using sensitive data.
 
-## Previous PyPI release
-
-The published 0.6.0 package supports the earlier workflows. Use the local build above for `create_site()`.
-
-```sh
-python -m pip install "forgeai-local[ml,api]==0.6.0"
-forge doctor
-```
-
-Use the [examples directory](examples/) for the sample CSV files. Follow the source setup below to run all tests.
-
-## First run
+## Run from source
 
 Open PowerShell in this directory. Create a fresh environment so another project providing the `forgeai` import cannot shadow this package. The first installation requires a package index or a suitable local wheel cache. Running the examples afterward needs no provider key or network service.
 
