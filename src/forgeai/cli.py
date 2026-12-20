@@ -8,6 +8,7 @@ from pathlib import Path
 from . import API, ML, Settings, __version__
 from .adapters import builtins
 from .store import load
+from .forecasting import FAMILIES, forecast
 from .search_space import EXTENDED, UNSUPERVISED
 
 
@@ -26,14 +27,18 @@ def parse(argv):
     sub.add_parser("doctor", help="Check installed adapter dependencies")
     train = argparse.ArgumentParser(add_help=False)
     train.add_argument("csv", type=Path)
-    train.add_argument("--target", help="Required for classification and regression. Omit for target-free tasks.")
-    train.add_argument("--task", choices=["classification", "regression", *UNSUPERVISED], default="classification")
+    train.add_argument("--target", help="Required for classification, regression and forecasting. Omit for target-free tasks.")
+    train.add_argument("--task", choices=["classification", "regression", "forecasting", *UNSUPERVISED], default="classification")
+    train.add_argument("--time-column", help="ISO date or timestamp column for forecasting")
+    train.add_argument("--horizon", type=int, help="Forecast and validation window in observations")
+    train.add_argument("--lags", type=int, help="Number of previous observations for lag_ridge")
+    train.add_argument("--season-length", type=int, help="Observations per recurring cycle")
     train.add_argument("--categorical", action="append", default=[], metavar="COLUMN",
                        help="Force a feature to be read as text. Repeat for multiple columns.")
     train.add_argument("--name", default="trained_model")
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--cv", type=int, help="2–10 development folds, 3 by default during search")
-    train.add_argument("--model", choices=["default", "auto", "logistic", "ridge", "tree", *EXTENDED, *UNSUPERVISED.values()],
+    train.add_argument("--model", choices=["default", "auto", "logistic", "ridge", "tree", *EXTENDED, *UNSUPERVISED.values(), *FAMILIES],
                        default="default", help="auto compares linear and tree, auto_ensemble compares all five families")
     train.add_argument("--tune", action="store_true", help="Try multiple parameter values")
     train.add_argument("--max-trials", type=int, default=6, help="Candidate cap, 1–12")
@@ -45,6 +50,10 @@ def parse(argv):
     train.add_argument("--n-components", type=int, help="PCA dimensions, 1–64")
     train.add_argument("--contamination", type=float, help="Isolation Forest training fraction, (0, 0.5]")
     train.add_argument("--export", type=Path, help="Write standalone scikit-learn source")
+    future = sub.add_parser("forecast", help="Forecast from a saved time series revision")
+    future.add_argument("--model", default="trained_model")
+    future.add_argument("--revision")
+    future.add_argument("--steps", type=int)
     for name in ("inspect", "test", "serve", "export"):
         p = sub.add_parser(name, help={"inspect": "Inspect a model snapshot", "test": "Smoke-test declared routes",
                                       "serve": "Serve on loopback", "export": "Write standalone FastAPI source"}[name])
@@ -70,8 +79,9 @@ def main(argv=None) -> int:
             return int(any(result.values()))
         if a.command in ("train", "cross-validate"):
             model = ML(a.csv, a.target, settings=settings, name=a.name, task=a.task,
-                       categorical=a.categorical)
-            options = dict(model=a.model, tune=a.tune, scoring=a.scoring, max_trials=a.max_trials, grid=a.grid)
+                       categorical=a.categorical, time_column=a.time_column)
+            options = dict(model=a.model, tune=a.tune, scoring=a.scoring, max_trials=a.max_trials, grid=a.grid,
+                           horizon=a.horizon, lags=a.lags, season_length=a.season_length)
             if a.cv is not None:
                 options["cv"] = a.cv
             if a.command == "cross-validate":
@@ -82,14 +92,24 @@ def main(argv=None) -> int:
             result = dict(task=model.task, metrics=model.evaluate(), revision=model.revision, trace=model.runtime.trace)
             if model.selection is not None:
                 result["selection"] = model.selection
-            if a.task in UNSUPERVISED:
+            if a.task == "forecasting":
+                result.update(estimator=model.selection["best_model"], parameters=model.parameters,
+                              forecast=model.forecast())
+            elif a.task in UNSUPERVISED:
                 result.update(estimator=UNSUPERVISED[a.task], parameters=model.parameters)
             else:
                 result["importance"] = model.importance_report
             if a.export:
                 result["export"] = str(model.export_code(directory=a.export))
+        elif a.command == "forecast":
+            doc, revision = load(settings.root, a.model, a.revision)
+            result = dict(revision=revision, forecast=forecast(doc, a.steps))
         elif a.command == "inspect":
             doc, revision = load(settings.root, a.model, a.revision)
+            if doc.get("task") == "forecasting":
+                result = {k: v for k, v in doc.items() if k != "state"}
+                print(json.dumps(dict(result, revision=revision), indent=2, allow_nan=False))
+                return 0
             result = {k: doc[k] for k in ("features", "classes", "metrics", "dataset_sha256", "sklearn")}
             if "parameters" in doc:
                 result.update(estimator=doc["estimator"], parameters=doc["parameters"])

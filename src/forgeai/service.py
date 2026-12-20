@@ -24,6 +24,11 @@ class Stored(Record):
     id: int
 
 
+class ForecastRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    steps: StrictInt | None = None
+
+
 class Sample(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     features: dict[str, StrictInt | StrictFloat | str | None] = Field(min_length=1, max_length=256)
@@ -91,7 +96,7 @@ def build_service(title, resources, database, model=None, predict=None):
     if token is not None and (len(token) < 24 or not token.isascii() or not token.isprintable()
                               or any(c.isspace() for c in token)):
         raise ValueError("Set FORGE_TOKEN to at least 24 visible ASCII characters without spaces.")
-    app = FastAPI(title=title, version="0.5.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title=title, version="0.6.0", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.exception_handler(RequestValidationError)
@@ -120,6 +125,8 @@ def build_service(title, resources, database, model=None, predict=None):
     def health():
         return {"status": "ok"}
 
+    if model and model.get("task") == "forecasting" and "forecast" in resources:
+        raise ValueError("Choose a different resource name. This model uses /forecast.")
     if resources:
         database = Path(database)
         database.parent.mkdir(parents=True, exist_ok=True)
@@ -130,7 +137,25 @@ def build_service(title, resources, database, model=None, predict=None):
         for resource in resources:
             app.include_router(resource_router(resource, database))
 
-    if model is not None:
+    if model is not None and model.get("task") == "forecasting":
+        if __package__:
+            from .forecasting import forecast
+        else:
+            from forecasting import forecast
+
+        @app.get("/schema")
+        def forecast_schema():
+            return {k: model[k] for k in ("time_column", "target", "task", "estimator", "parameters",
+                                           "last_timestamp", "interval_seconds")}
+
+        @app.post("/forecast")
+        def future(item: ForecastRequest):
+            try:
+                return {"forecast": forecast(model, item.steps)}
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+
+    elif model is not None:
         @app.get("/schema")
         def schema():
             if model.get("format") == "forge-tabular-v5":
@@ -194,7 +219,15 @@ def smoke(app, resources, model):
                 raise RuntimeError("Update was not persisted.")
             expect(client.delete(item), 204)
             expect(client.get(item), 404)
-        if model:
+        if model and model.get("task") == "forecasting":
+            meta = expect(client.get("/schema"), 200).json()
+            points = expect(client.post("/forecast", json={}), 200).json()["forecast"]
+            if (meta["last_timestamp"] != model["last_timestamp"]
+                    or len(points) != model["parameters"]["horizon"]
+                    or any(not math.isfinite(p["prediction"]) for p in points)):
+                raise RuntimeError("Invalid forecast response.")
+            expect(client.post("/forecast", json={"steps": 0}), 422)
+        elif model:
             if "importance" in model:
                 response = expect(client.get("/schema/importance"), 200)
                 if response.json() != model["importance"]:

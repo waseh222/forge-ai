@@ -19,6 +19,8 @@ Categorical levels are stored as readable strings in v2 through v5 snapshots and
 
 Target-free models use every CSV field. Remove identifiers and confidential fields before fitting. A model can expose centroids, projection directions, tree thresholds and the decision threshold. The exported API returns cluster assignments, coordinates or anomaly scores. Restrict access to these results. Treat an anomaly flag as a reason to review an observation. It cannot establish wrongdoing, failure or a diagnosis.
 
+Forecasting snapshots and standalone servers store observed values. The last value, the last cycle or the last lag window can expose raw targets. An authorized forecast client may be able to infer historical values directly from a baseline. Protect revision files, model exports and API responses. Treat timestamps and evaluation metrics as potentially sensitive. Validate the regular sampling assumption and assess errors on recent data before acting on a point forecast.
+
 Delete a record only after checking the ID. SQLite keeps no application undo history. To reset without losing data, close the service, retain the entire old state directory, then select a different root. No telemetry, package downloads, paid calls, or external deployments occur in the built-in workflows. The package installer can access its configured index.
 
 FastAPI versions below 0.163.2 are excluded following [GHSA-f56c-v883-vx8r](https://github.com/fastapi/fastapi/security/advisories/GHSA-f56c-v883-vx8r). The local checks are limited to documented boundaries and selected failure cases. No independent security audit was performed.

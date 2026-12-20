@@ -1,24 +1,24 @@
-# Release verification • 0.5.0
+# Release verification • 0.6.0
 
-The installed wheel passed **167 tests in 138.64 seconds** on Windows with Python 3.11.9. All 136 earlier tests and 31 new tests passed. See the [test log](test-results.txt). The build and installation used a local workspace environment with previously installed dependencies, package constraints and no package index. The console reported 0.5.0 and all adapter dependency checks passed. Tests used local sockets for the HTTP server and client.
+The installed Python wheel passed **201 tests in 116.57 seconds** on Windows with Python 3.11.9. The [test log](test-results.txt) includes all 167 existing tests and 34 new forecasting checks. The offline wheel build and test used the workspace environment with the tested constraints. The CLI reported 0.6.0 and all dependency checks passed. HTTP tests used Windows loopback sockets.
 
 ## Acceptance checks
 
-| Capability | Evidence |
+| Requirement | Verification |
 |---|---|
-| Three unsupervised tasks | [Model tests](../tests/test_unsupervised.py) compare cluster assignments, coordinates, anomaly scores and decisions on numeric and mixed data, including missing or unseen inputs and custom settings. |
-| Holdout isolation | Repeated rows stay together. Varying held-out magnitudes leaves fitted state and imputation unchanged. A category found only in held-out rows stays outside the learned vocabulary. |
-| Failure handling | Tests cover mismatched options, missing or forbidden targets, excessive dimensions, invalid contamination, corrupt snapshots, undefined silhouette scores and keeping the current revision after failure. |
-| SDK, CLI and HTTP | [Integration tests](../tests/test_unsupervised_services.py) exercise training, inspection, SQLite and prediction, HTTP validation and an actual loopback anomaly request. Portable exports predict with Forge, NumPy and scikit-learn imports blocked. |
-| Interoperability | The [benchmark](../benchmarks/README.md) checks 1,800 new results against separate parsing, preprocessing and fitting code. The original benchmarks reproduce all 29 retained supervised revisions from version 0.4.0. |
+| Preserve temporal order | [Forecast tests](../tests/test_forecast.py) reject gaps, duplicate timestamps, missing targets, unsorted data, mixed time formats, invalid horizons and mismatched options. A leap-year fixture checks date rollover. |
+| Prevent future leakage | Replacing the last seven values leaves all selection scores unchanged, changes the final holdout error and changes the full-history forecast. The read-only backtest writes no snapshot. |
+| Keep results reproducible | Tests verify deterministic tie order, prior revision access, malformed snapshots, failed retraining and full rollout parity with an independent lagged ridge implementation. |
+| Serve and export | [Integration checks](../tests/test_forecast_services.py) cover all four fixed families, selection, the CLI, real loopback HTTP, token checks, malformed requests, SQLite, independent retraining and prediction with Forge, NumPy and sklearn imports blocked. |
+| Keep existing models usable | The four older benchmark suites reproduce 35 earlier snapshot digests, including supervised and unsupervised workflows. The [previous release](v0.5.0-release.md) describes the original checks. |
+| Compare with other implementations | The [benchmark report](../benchmarks/README.md) includes 15 runs over three series, all fixed rules and automated comparison. An independent implementation agrees on all 190 forecast timestamps and values and 72 fold scores. |
 
-## Release contents
+## Reproduction and limits
 
-Three standalone demos use the same [mixed sensor CSV](../examples/sensors-mixed.csv). Each trainer checks the original dataset digest and metrics. Each service includes a pinned snapshot and tests for HTTP prediction and persistent project operations with temporary test storage. Use the release checksums to verify the downloaded archives and Python distributions.
+The three companion demos use the same weekly, hourly and random-walk CSVs as the benchmark. Each standalone trainer checks the input digest, selected estimator and evaluation. Each server includes the fitted revision and supports project CRUD, schema inspection and the forecast endpoint. The release checksum file covers the wheel, source distribution and both ZIP archives.
 
-## Scope and next checks
+Use a trusted machine. Saved states contain recent target observations. Read the [security notes](../SECURITY.md) before using private data. The release supports one fixed-interval series at a time. Evaluate business data independently, particularly when events are rare, calendars are irregular or the series has recently changed. The benchmark does not measure large workloads, simultaneous users or accuracy across different forecasting domains.
 
-- These synthetic groups are deliberately easy to separate. Each holdout includes just two injected anomalies. Collect independent field labels, evaluate drift and review threshold sensitivity before operational use.
-- Standardized numbers and one-hot indicators affect geometric distances. Evaluate feature weighting, stability over repeated splits and time-aware validation where applicable.
-- The three unsupervised tasks fit one specified configuration. Supervised model search and importance remain separate. See the [engineering notes](engineering.md) for resource and design limits.
-- Clean installation from a public package index, large workloads and other operating systems remain unverified. The service is intended for trusted local use within the [documented boundaries](../SECURITY.md).
+## Next checks
+
+Test multiple series and calendar-aware sampling, assess interval coverage on independent evaluation windows, and verify packaging and numerical tolerances across other supported Python versions and operating systems.

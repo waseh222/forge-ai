@@ -1,5 +1,15 @@
 # Engineering notes
 
+## Version 0.6.0 · Forecasting
+
+**ADR 018 · Preserve chronology.** The [series reader](../src/forgeai/forecasting.py) keeps every observation in file order. An explicit time column and one measured value define the input. Reject calendar gaps, duplicates and missing targets so each step has the same duration. Skip the tabular group splitter. The [backtest and forecast workflows](../examples/workflows.json) share the read and evaluation stages. Only training continues to final evaluation, full refit and publication.
+
+**ADR 019 · Match the evaluation window to deployment.** Following [rolling-origin evaluation](https://otexts.com/fpp3/tscv.html), reserve one final horizon and use disjoint forecast blocks on the earlier rows. Every candidate trains on the same increasing prefixes. The independent reference uses [TimeSeriesSplit](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html) with test_size equal to horizon. Score all leads together per fold. Select on mean fold error, evaluate the chosen rule once on the untouched final block and refit on the complete observed series. The final snapshot therefore has a later origin than the evaluation forecast.
+
+**ADR 020 · Keep baselines visible.** Include [last-value, seasonal and drift rules](https://otexts.com/fpp3/simple-methods.html) alongside a lagged ridge model. Fit one StandardScaler and Ridge(alpha=1, solver="svd") per training window. Each design row has the preceding lag values in chronological order. Later predictions recurse on earlier output without seeing the true future. The compact serving state contains a baseline or the final lag window, feature scaling and linear coefficients. The SDK exposes the fitted sklearn pipeline for lagged ridge and a small baseline predictor for other rules. Forecast inference uses the standard library. The v6 loader checks report structure and winner arithmetic, timestamps, dimensions, finite state and horizon bounds.
+
+**Limits.** Repeated choices based on holdout results contaminate the estimate. Fold scores are dependent because the training windows overlap. Recursive errors can accumulate, regime changes can invalidate all candidates and a periodic baseline needs a meaningful user-specified period. No probabilistic intervals, exogenous inputs, holiday calendars, grouped series or incremental updates are supplied.
+
 ## Version 0.5.0 · Learning from feature-only tables
 
 **ADR 014 · Share the feature pipeline.** An explicit task selects the target-free branch of the CSV reader. The parser groups identical vectors before splitting. Repeated observations count in the fit and diagnostics. The [typed discovery workflow](../examples/workflows.json) reads a table, fits a fresh transformer and estimator, calculates diagnostics, builds a snapshot and commits a revision. The unsupervised estimator receives no target array. Training and the exported recipe use the same [implementation](../src/forgeai/unsupervised.py).

@@ -1,10 +1,11 @@
-"""Builders for the first three Forge workflows."""
+"""Local training, forecasting and service builders."""
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Self
 
+from . import forecasting
 from .adapters import builtins
 from .config import Settings, configure, current, identifier
 from .engine import Runtime, Step, Workflow
@@ -28,6 +29,16 @@ DISCOVER = Workflow((TRAIN.steps[0],
 ))
 
 
+BACKTEST = Workflow((
+    Step("data", "sklearn.read_series"),
+    Step("selection", "sklearn.backtest", ("data",)),
+))
+FORECAST = Workflow((*BACKTEST.steps,
+    Step("fit", "sklearn.fit_series", ("data", "selection")),
+    Step("model", "sklearn.encode_series", ("data", "selection", "fit")),
+    TRAIN.steps[4],
+))
+
 VALIDATE = Workflow((TRAIN.steps[0], Step("selection", "sklearn.select", ("data",))))
 SEARCH = Workflow((*VALIDATE.steps,
     Step("fit", "sklearn.refit", ("data", "selection")),
@@ -46,6 +57,7 @@ class SearchContext:
     settings: Settings
     name: str
     options: dict
+    time_column: str | None = None
 
 
 class ML:
@@ -53,12 +65,18 @@ class ML:
 
     def __init__(self, path: str | Path, target: str | None = None, *, name: str = "trained_model",
                  settings: Settings | None = None, task: str = "classification",
-                 categorical: list[str] | tuple[str, ...] = ()):
-        if task in UNSUPERVISED:
+                 categorical: list[str] | tuple[str, ...] = (), time_column: str | None = None):
+        if task != "forecasting" and time_column is not None:
+            raise ValueError("time_column requires task='forecasting'.")
+        self.time_column = time_column
+        if task == "forecasting":
+            if not target or not time_column or categorical:
+                raise ValueError("Forecasting requires time_column, target and no categorical overrides.")
+        elif task in UNSUPERVISED:
             if target is not None:
                 raise ValueError("Omit target and supply only features for this task.")
         elif task not in ("classification", "regression"):
-            raise ValueError(f"Choose a supervised task or one of {tuple(UNSUPERVISED)}.")
+            raise ValueError(f"Choose a task from classification, regression, forecasting or {tuple(UNSUPERVISED)}.")
         elif target is None:
             raise ValueError("A target is required for classification and regression.")
         if not isinstance(categorical, (tuple, list)):
@@ -85,17 +103,41 @@ class ML:
         self.workflow = workflow
         return result
 
+    def _series(self, workflow, model, horizon, lags, season_length, cv, scoring, tune, grid, max_trials):
+        if tune is not False or grid is not None or type(max_trials) is not int or max_trials != 6:
+            raise ValueError("Forecasting uses fixed candidates. Set model, horizon, season_length or lags.")
+        opts = forecasting.options(model, 1 if horizon is None else horizon, 7 if lags is None else lags,
+                                   season_length, 3 if cv is None else cv, "rmse" if scoring is None else scoring)
+        ctx = SearchContext(self.path, self.target, self.task, (), self.settings, self.name, opts, self.time_column)
+        result = self.runtime.run(workflow, ctx)
+        self.workflow = workflow
+        return result
+
     def cross_validate(self, cv: int = 3, *, model: str = "default", tune: bool = False,
-                       scoring: str | None = None, max_trials: int = 6, grid: dict | None = None) -> dict:
+                       scoring: str | None = None, max_trials: int = 6, grid: dict | None = None,
+                       horizon: int | None = None, lags: int | None = None,
+                       season_length: int | None = None) -> dict:
         """Compare on development folds without refitting, writing or replacing a model."""
+        if self.task == "forecasting":
+            return self._series(BACKTEST, model, horizon, lags, season_length, cv, scoring,
+                                tune, grid, max_trials)["selection"]
+        if any(v is not None for v in (horizon, lags, season_length)):
+            raise ValueError("Forecast options require task='forecasting'.")
         return self._search(VALIDATE, cv, model, tune, scoring, max_trials, grid)["selection"]
 
     def train(self, *, cv: int | None = None, model: str = "default", tune: bool = False,
               scoring: str | None = None, max_trials: int = 6, grid: dict | None = None,
               n_clusters: int | None = None, n_components: int | None = None,
-              contamination: float | None = None) -> Self:
+              contamination: float | None = None, horizon: int | None = None,
+              lags: int | None = None, season_length: int | None = None) -> Self:
         """Fit one model or opt into supervised cross-validation and search."""
-        if self.task in UNSUPERVISED:
+        if self.task == "forecasting":
+            if any(v is not None for v in (n_clusters, n_components, contamination)):
+                raise ValueError("Unsupervised parameters cannot be used with forecasting.")
+            result = self._series(FORECAST, model, horizon, lags, season_length, cv, scoring, tune, grid, max_trials)
+        elif any(v is not None for v in (horizon, lags, season_length)):
+            raise ValueError("Forecast options require task='forecasting'.")
+        elif self.task in UNSUPERVISED:
             if (cv is not None or tune is not False or scoring is not None or grid is not None
                     or type(max_trials) is not int or max_trials != 6):
                 raise ValueError("Cross-validation and tuning require a supervised task.")
@@ -146,8 +188,8 @@ class ML:
     def importance_report(self) -> dict:
         """Method and per-column normalized scores for the most recent successful fit."""
         doc = self._trained()
-        if self.task in UNSUPERVISED:
-            raise ValueError("Feature importance requires a supervised model.")
+        if self.task in UNSUPERVISED or self.task == "forecasting":
+            raise ValueError("Feature importance requires classification or regression.")
         if "importance" in doc:
             return deepcopy(doc["importance"])
         from .training import feature_summary
@@ -156,8 +198,8 @@ class ML:
     def feature_importance(self, method: str = "native", *, repeats: int = 5) -> dict[str, float]:
         """Rank original columns using fitted parameters or held-out permutation scores."""
         doc = self._trained()
-        if self.task in UNSUPERVISED:
-            raise ValueError("Feature importance requires a supervised model.")
+        if self.task in UNSUPERVISED or self.task == "forecasting":
+            raise ValueError("Feature importance requires classification or regression.")
         from . import training
         if method == "native":
             values = self.importance_report["values"]
@@ -181,6 +223,10 @@ class ML:
         if self.task != "anomaly_detection":
             raise ValueError("anomaly_score requires an anomaly_detection model.")
         return self.predict(features)["score"]
+
+    def forecast(self, steps: int | None = None) -> list[dict]:
+        """Issue dated predictions after the last observed timestamp."""
+        return forecasting.forecast(self._trained(), steps)
 
     def predict(self, features: dict) -> str | float | int | list[float] | dict:
         return predict(self._trained(), features)

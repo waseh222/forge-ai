@@ -24,6 +24,21 @@ def _emit(directory, adapter, sources, config, files):
 
 
 def export_training(directory, target, settings, model):
+    if model.get("task") == "forecasting":
+        config = dict(target=target, time_column=model["time_column"], byte_limit=settings.csv_limit,
+                      max_workers=settings.max_workers, parameters=model["parameters"],
+                      dataset_sha256=model["dataset_sha256"], expected_metrics=model["metrics"],
+                      estimator=model["estimator"])
+        return _emit(directory, "sklearn", ["forecasting.py"], config, {
+            "train.py": SERIES_SCRIPT, "test_train.py": SERIES_TEST,
+            "README.md": """# Standalone time series recipe
+
+Install requirements.txt in a Python 3.11+ environment. Run
+`python test_train.py path/to/original.csv` to verify the input, winner and chronological evaluation.
+Run `python train.py path/to/data.csv` to print a new full-history revision. Provide two columns
+in chronological order with the names and format used during training. The snapshot includes
+recent observations and must be kept private. No Forge installation is required.
+"""})
     config = dict(target=target, task=model["task"], categorical=model["declared_categories"],
                   seed=model["seed"], test_size=model["test_size"],
                   byte_limit=settings.csv_limit, max_workers=settings.max_workers,
@@ -63,7 +78,8 @@ In this directory, use Python 3.11+ and a virtual environment. Run
 `python -m pip install -r requirements.txt`, then `python test_api.py` and `python main.py`.
 Use http://127.0.0.1:8000/openapi.json for the available routes.
 POST a JSON object with name and optional description to a configured collection.
-For prediction, GET /schema and POST a features object with all listed fields to /predict.
+For time series models, GET /schema and POST {"steps": 1} to /forecast.
+For other models, GET /schema and POST a features object with all listed fields to /predict.
 Use strings for categorical columns, numbers otherwise, and null for missing values when nullable.
 Unseen categories give all-zero indicators. Regression returns a number.
 Version 5 returns a cluster number, PCA coordinates, or an object with score and is_anomaly.
@@ -76,6 +92,8 @@ The model, if included, contains learned parameters. Treat the entire directory 
 """}
     if loaded:
         sources.extend(["portable.py", "search_space.py"])
+        if loaded[0].get("task") == "forecasting":
+            sources.append("forecasting.py")
         files["model.json"] = json.dumps(loaded[0], sort_keys=True, allow_nan=False, indent=2)
     config = dict(title=title, resources=resources, revision=loaded[1] if loaded else None)
     return _emit(directory, "fastapi", sources, config, files)
@@ -174,4 +192,42 @@ if __name__ == "__main__":
     with TemporaryDirectory() as folder:
         app = create_app(Path(folder) / "test.sqlite3")
         print(smoke(app, config["resources"], model))
+'''
+
+
+SERIES_SCRIPT = '''"""Rebuild the trained forecaster from an ordered CSV."""
+import json
+import sys
+from pathlib import Path
+import sklearn  # Load numerical libraries before applying thread limits.
+from forecasting import artifact, backtest, fit, read_series
+
+settings = json.loads(Path(__file__).with_name("config.json").read_text(encoding="utf-8"))
+
+
+def train(csv_path):
+    data = read_series(csv_path, settings["time_column"], settings["target"], settings["byte_limit"])
+    workers = settings["max_workers"]
+    report = backtest(data, settings["parameters"], workers)
+    return artifact(data, report, fit(data, report, workers))
+
+
+if __name__ == "__main__":
+    print(json.dumps(train(sys.argv[1]), indent=2, sort_keys=True, allow_nan=False))
+'''
+
+
+SERIES_TEST = '''import math
+import sys
+from train import train, settings
+from forecasting import forecast
+
+if __name__ == "__main__":
+    result = train(sys.argv[1])
+    if result["dataset_sha256"] != settings["dataset_sha256"] or result["estimator"] != settings["estimator"]:
+        raise SystemExit("Input or selected forecast model changed.")
+    for key, expected in settings["expected_metrics"].items():
+        if not math.isclose(result["metrics"][key], expected, rel_tol=1e-9, abs_tol=1e-9):
+            raise SystemExit("Forecast metrics changed.")
+    print(result["metrics"], forecast(result, 1))
 '''

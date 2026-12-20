@@ -1,5 +1,11 @@
 # Release history
 
+## 0.6.0 · Preview
+
+- Added regularly spaced, single-series forecasting via the SDK, CLI and HTTP API with last-value, drift, seasonal and lagged ridge models.
+- Added expanding-window comparison, a dedicated final horizon for evaluation, full-history refitting, future timestamps and versioned portable v6 snapshots.
+- Added three [worked datasets](examples/), [independent benchmarks](benchmarks/README.md) and [release checks](docs/release.md). Earlier workflows keep their original training and snapshot formats.
+
 ## 0.5.0 · Preview
 
 - Added target-free K-Means, PCA and Isolation Forest to the SDK, CLI, typed workflow runtime, FastAPI and standalone Python exports.

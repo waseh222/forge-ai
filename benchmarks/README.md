@@ -1,52 +1,65 @@
-# Forge AI ∞ 0.5.0 benchmarks
+# Forge AI ∞ 0.6.0 benchmarks
 
-The six new runs matched independent scikit-learn pipelines on **1,800 row-level outputs**. Cluster assignments and anomaly flags matched exactly. PCA coordinates, anomaly scores and numeric diagnostics matched within relative tolerance 1e-10 and absolute tolerance 1e-12. All 29 retained supervised benchmark model revisions matched v0.4.0.
+Across three synthetic series, the SDK and an independent NumPy and scikit-learn reference agreed on **190 future values and timestamps**, 72 fold scores, all holdout errors and all model choices. Numeric comparisons use relative and absolute tolerances of 1e-9. The four previous benchmark suites reproduced all 35 saved model revisions from v0.5.0.
 
-## How well did the models perform?
+## Forecast quality
 
-Both feature-only CSVs contain the same 300 synthetic sensor readings. One adds a mode category and missing cells. The seeded split assigned 225 rows to fitting and 75 to evaluation. The [generator](fixtures.py) supplies separate group and anomaly labels solely for comparison. Neither the CSV files nor the models contain those labels.
+Each series has 280 observations. The middle four columns show final holdout RMSE for fixed rules. Auto selects the lowest mean validation RMSE and uses the selected rule on that same holdout. All errors are in synthetic target units. Lower values are better.
 
-| Measure | Numeric | Mixed |
-|---|---:|---:|
-| K-Means holdout silhouette | 0.5711 | 0.5877 |
-| K-Means holdout adjusted Rand index | 1.0000 | 1.0000 |
-| Mean squared distance to assigned center | 0.9036 | 1.0332 |
-| PCA training variance retained, two axes | 78.31% | 75.19% |
-| PCA holdout reconstruction MSE per encoded cell | 0.2296 | 0.1457 |
-| Isolation Forest holdout alerts | 2 / 75 | 3 / 75 |
-| Injected anomalies found | 2 / 2 | 2 / 2 |
-| False alarms | 0 | 1 |
+| Data | Steps | Naive | Drift | Seasonal | Ridge | Selected | Mean CV RMSE | Auto RMSE | Auto MAE |
+|---|---:|---:|---:|---:|---:|---|---:|---:|---:|
+| weekly | 7 | 19.618 | 19.808 | 0.000 | 0.022 | seasonal_naive | 0.000 | 0.000 | 0.000 |
+| hourly | 24 | 15.946 | 14.508 | 5.477 | 2.972 | lag_ridge | 2.998 | 2.972 | 2.169 |
+| walk | 7 | 3.705 | 3.095 | 2.667 | 3.068 | naive | 4.872 | 3.705 | 3.411 |
 
-Three deliberately separated groups made clustering easy. Both detectors ranked the two injected holdout anomalies above the ordinary examples. These are the same two events across the two variants. A sample that small cannot establish real-world sensitivity or precision. PCA retained a smaller share of variance in the mixed table. Its error is averaged over seven encoded columns versus four in the numeric table, so the two reconstruction errors have different denominators.
+- **Weekly** repeats a seven-day pattern exactly. Repeating the last cycle gives zero error by construction. This checks alignment across weekly boundaries.
+- **Hourly** combines a daily cycle with trend and noise. Lagged ridge reduced RMSE from 15.946 for the last-value baseline to 2.972. Its 24-step forecast uses only past observations and earlier predictions in that same forecast.
+- **Walk** is a seeded random walk. Selection chose the last value. Each other rule did better on the final seven rows. We retained the validation winner. Results on one short holdout are variable.
 
-## Execution costs
+The [generator](series_data.py) fixes the seed at 606. These are demonstrations of behavior on known data, with no evidence about accuracy on an unrelated business series.
 
-Warm medians in milliseconds except per-row portable prediction in microseconds. The direct path fits and evaluates a native model in memory. Forge also checks the graph, processes general CSV types, validates a portable model and writes its revision. The direct implementation completed training sooner in each comparison.
+## Warm median times
 
-| Data | Algorithm | Direct fit | Forge fit | Predict µs | Reload | HTTP POST | Trainer export | Server export |
+Forecast measures a whole horizon in microseconds. All other durations are milliseconds. Both training paths read CSVs, run three expanding folds, score the final horizon and refit on the full history. The direct path uses TimeSeriesSplit, array operations and native pipeline predictions. Forge also checks the workflow, validates the model and saves a revision. See [all samples, forecast points and revisions](v0.6.0-forecast.json).
+
+| Data | Rule | Direct train | Forge train | Forecast µs | Reload | POST | Trainer export | Server export |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| Numeric | K-Means | 35.98 | 75.40 | 4.4 | 0.73 | 2.97 | 15.12 | 13.06 |
-| Numeric | PCA | 29.44 | 70.11 | 6.0 | 0.58 | 2.23 | 10.47 | 15.13 |
-| Numeric | Isolation Forest | 92.07 | 237.46 | 49.1 | 12.82 | 2.13 | 9.32 | 41.23 |
-| Mixed | K-Means | 39.21 | 94.62 | 5.8 | 0.87 | 2.65 | 12.63 | 16.09 |
-| Mixed | PCA | 32.03 | 94.98 | 10.5 | 0.55 | 2.94 | 16.72 | 14.36 |
-| Mixed | Isolation Forest | 99.61 | 218.82 | 48.8 | 12.12 | 2.59 | 10.70 | 52.05 |
+| weekly | naive | 14.59 | 45.63 | 6.78 | 0.30 | 1.13 | 5.66 | 11.23 |
+| weekly | drift | 14.89 | 43.01 | 7.01 | 0.34 | 1.06 | 6.74 | 12.47 |
+| weekly | seasonal_naive | 15.00 | 43.41 | 6.55 | 0.28 | 1.47 | 8.31 | 11.25 |
+| weekly | lag_ridge | 36.50 | 66.85 | 33.38 | 0.74 | 1.89 | 9.06 | 19.44 |
+| weekly | auto | 36.00 | 66.30 | 18.27 | 0.69 | 1.68 | 9.44 | 17.00 |
+| hourly | naive | 17.11 | 57.29 | 68.52 | 0.55 | 2.27 | 9.36 | 15.46 |
+| hourly | drift | 16.45 | 55.39 | 33.65 | 0.75 | 1.89 | 6.52 | 11.51 |
+| hourly | seasonal_naive | 14.75 | 44.12 | 33.18 | 0.49 | 1.11 | 7.86 | 11.08 |
+| hourly | lag_ridge | 38.80 | 51.57 | 83.93 | 0.47 | 1.96 | 6.81 | 11.11 |
+| hourly | auto | 41.47 | 52.04 | 76.36 | 0.44 | 1.80 | 12.45 | 19.80 |
+| walk | naive | 16.65 | 50.37 | 6.97 | 0.42 | 1.85 | 7.90 | 13.41 |
+| walk | drift | 15.43 | 47.71 | 7.27 | 0.69 | 1.29 | 7.43 | 11.86 |
+| walk | seasonal_naive | 15.02 | 44.06 | 6.80 | 0.34 | 1.09 | 6.47 | 10.50 |
+| walk | lag_ridge | 25.65 | 49.18 | 16.24 | 0.33 | 1.16 | 6.13 | 11.46 |
+| walk | auto | 23.57 | 51.10 | 8.07 | 0.31 | 1.09 | 6.72 | 11.47 |
 
-Isolation Forest incurred the highest inference and reload costs. Its two snapshots were 366,379 and 384,787 bytes. The four other models required 1,356–1,795 bytes. Peak working set for the process including both paths was 194.8 MiB.
+Read-only automatic backtests took 45.72 ms for weekly, 28.56 ms for hourly and 26.95 ms for walk. Auto snapshots occupied 1,823, 4,229 and 1,812 bytes respectively. The forecast benchmark process peaked at 218.4 MiB, including both implementations. The direct path was faster for all three automatic training comparisons.
 
-## Reproduce and inspect
+## Method and reproduction
 
-Install all extras using the [guide](../README.md). From the source root, with FORGE_TOKEN unset, run the following commands. Each prints raw JSON and uses temporary state.
+Install all extras using the [guide](../README.md) and run from the source root in a shell with FORGE_TOKEN unset.
 
 ```powershell
 $env:LOKY_MAX_CPU_COUNT = "1"
-& $py benchmarks/unsupervised_bench.py
+& $py benchmarks/series_data.py
+& $py benchmarks/forecast.py
 & $py benchmarks/compare.py
 & $py benchmarks/search.py
 & $py benchmarks/ensemble_bench.py
+& $py benchmarks/unsupervised_bench.py
 ```
 
-- The [independent comparison](unsupervised_bench.py) separately parses the two simple CSVs, splits indices using seed 42, fits standard scikit-learn column transformers and compares all rows and the held-out diagnostics. The simple reference reader assumes these unquoted fixtures. The packaged reader also supports quoted CSV fields and grouped duplicate rows.
-- Five alternating pairs of warm fits, six batches of 200 predictions, five loads, 20 in-process POST requests and three fresh exports of each kind per model. HTTP timing excludes network transport. See [raw samples and revision IDs](v0.5.0-unsupervised.json).
-- Windows, Python 3.11.9, scikit-learn 1.9.0, NumPy 2.4.6, CPU only, one fitting thread. The [baseline run](v0.5.0-compare.json) records hardware and packages. Large tables, concurrent loads, cold installation and other platforms remain unmeasured.
-- The original [four default fits and SQLite cycles](v0.5.0-compare.json), [five tuned searches](v0.5.0-search.json) and [15 explicit ensembles and five expanded searches](v0.5.0-ensemble_bench.json) were rerun. Their revision comparison uses the [v0.4.0 methodology](v0.4.0.md). All 2,268 ensemble reference predictions passed again. Timings vary across runs even when model hashes match.
+The first command after the environment setting regenerates the three example CSVs. The other commands use temporary storage and print JSON. The [forecast reference](forecast.py) builds each lag matrix independently, calls a fitted scikit-learn pipeline one step at a time and checks full-horizon output. Weekly and walk use 14 lags and a season of 7. Hourly uses 24 for both. The final holdout follows three disjoint validation horizons. All models use the same chronological cutoffs.
+
+The benchmark uses five alternating paired training samples per method, five backtests per automatic search, five batches of 100 forecast calls, five loads, 20 POSTs using TestClient and three exports of each kind after warm-up. HTTP times include JSON and a result check and exclude network transit. The test suite separately covers real loopback requests. These measurements cover small single-series tasks on Windows with Python 3.11.9, scikit-learn 1.9.0, one numerical fitting thread and CPU execution. No concurrency or large-scale latency claims follow from them.
+
+## Compatibility reruns
+
+The [default and SQLite measurements](v0.6.0-compare.json), [two-family searches](v0.6.0-search.json), [ensembles and five-family searches](v0.6.0-ensemble_bench.json) and [unsupervised comparisons](v0.6.0-unsupervised.json) use the [v0.5.0 methodology](v0.5.0.md). The four default, five search, 20 ensemble and six unsupervised revision hashes matched exactly. All 2,268 ensemble predictions and 1,800 unsupervised reference comparisons passed again.

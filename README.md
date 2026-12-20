@@ -1,8 +1,17 @@
-# Forge AI ∞ • 0.5.0
+# Forge AI ∞ • 0.6.0
 
-Train a supervised or unsupervised model from a local CSV, build a SQLite API, or mount the saved model and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
+Forecast a time series, train a tabular model from a local CSV, build a SQLite API, or mount the saved model and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
 
-Version 0.5.0 adds K-Means clustering, principal component analysis (PCA) and Isolation Forest anomaly detection. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
+Version 0.6.0 adds time series forecasting with expanding-window backtests and dated predictions. It targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
+
+## Install from PyPI
+
+```sh
+python -m pip install "forgeai-local[ml,api]==0.6.0"
+forge doctor
+```
+
+Use the [examples directory](examples/) for the sample CSV files. Follow the source setup below to run all tests.
 
 ## First run
 
@@ -19,7 +28,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -m forgeai serve --name ProjectManager --crud projects --model trained_model
 ```
 
-The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.5.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
+The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.6.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
 
 With the service running, open another PowerShell window.
 
@@ -33,6 +42,58 @@ Invoke-RestMethod "$base/predict" -Method Post -ContentType application/json -Bo
 ```
 
 Stop with Ctrl+C. Restart the same service from the same directory to retrieve saved projects. Use `/openapi.json` for the complete route contract. No browser assets are fetched.
+
+## Forecast the next observations
+
+Use a two-column CSV with a timestamp and a numeric target, like [hourly.csv](examples/hourly.csv). The example below compares four models on three 24-hour windows, reserves the last day to check accuracy and forecasts the next six hours.
+
+```python
+from forgeai import ML
+
+series = ML("examples/hourly.csv", target="value", task="forecasting",
+            time_column="time", name="demand")
+series.train(horizon=24, season_length=24, lags=24)
+print(series.selection["best_model"])
+print(series.evaluate())
+print(series.forecast(6))
+```
+
+Each point has a `timestamp` and a numeric `prediction`. Call `forecast()` for the full horizon or pass any whole number of steps from one through that horizon. Repeated calls use the same last observation. Retrain on an updated CSV to advance the forecast origin.
+
+| Model | Rule |
+|---|---|
+| `naive` | Repeat the most recent value. |
+| `drift` | Extend the average change per observation since the first row. |
+| `seasonal_naive` | Repeat the most recent cycle. Supply `season_length` in observations. |
+| `lag_ridge` | Predict from the previous `lags` observations with standardized ridge regression. Each later step uses earlier predictions. |
+| `auto` (default) | Compare the above in order, including seasonal only if a cycle length is set. The earliest candidate wins exact ties. |
+
+**Prepare the CSV.** Use UTF-8 with two distinct headers and up to 100,000 rows within the configured byte limit. Supply strictly increasing, equally spaced dates (`YYYY-MM-DD`) or timestamps (`YYYY-MM-DDTHH:MM:SS`, optionally ending in `Z` for UTC). Use one format throughout. Fix duplicates, gaps and missing values before training. The reader rejects extra columns, irregular calendars and non-finite values. It never sorts or interpolates. Targets must be within ±1e50.
+
+**Choose a horizon.** Use 1–365 steps (default 1), 2–10 folds (default 3), 1–128 lags (default 7), and an optional cycle of 2–10,000 steps. The initial training window has total rows minus `(cv + 1) * horizon`. It must contain at least two observations, at least `lags + 2` for ridge and a complete cycle for the seasonal model. Ridge is limited to four million lag cells. Forecasting uses chronological windows in place of the tabular random split. It supports MAE or RMSE scoring and fixed candidates. It does not use tabular grids or feature importance.
+
+**Interpret the metrics.** Use `series.cross_validate(horizon=24, season_length=24, lags=24)` for a read-only backtest. Each fold adds another horizon of history and predicts the entire next window from that origin. Selection minimizes the mean fold RMSE or MAE. The final horizon stays out of selection. `evaluate()` reports errors on that horizon and the same-origin last-value baseline. Lower is better. `train_rows` counts pre-holdout rows and `refit_rows` includes the full history used for future predictions. Forecasts are point estimates. A single holdout cannot establish future accuracy.
+
+### CLI and local service
+
+```powershell
+& $py -m forgeai cross-validate examples/hourly.csv --task forecasting --target value --time-column time --horizon 24 --season-length 24 --lags 24
+& $py -m forgeai train examples/hourly.csv --task forecasting --target value --time-column time --name demand --horizon 24 --season-length 24 --lags 24 --export native-forecast-training
+& $py -m forgeai inspect --model demand
+& $py -m forgeai forecast --model demand --steps 6
+& $py -m forgeai test --model demand --crud projects
+& $py -m forgeai export native-forecast-service --model demand --crud projects
+& $py -m forgeai serve --model demand --port 8002
+```
+
+From another terminal, call the model's forecast route. An empty JSON object requests the full horizon.
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:8002/schema"
+Invoke-RestMethod "http://127.0.0.1:8002/forecast" -Method Post -ContentType application/json -Body '{"steps":6}' | ConvertTo-Json
+```
+
+Forecast snapshots include recent observed values. Protect the model and exports. See the [runnable example](examples/forecast.py), [benchmarks](benchmarks/README.md) and [release checks](docs/release.md).
 
 ## Learn from an unlabeled CSV
 
@@ -209,7 +270,7 @@ The regression response contains a numeric `prediction`. Evaluation returns MAE 
 - Empty CSV fields and the case-insensitive markers `?`, `NA`, `N/A`, `NaN`, `null` indicate missing values. These tokens are reserved. Missing targets and features entirely absent from training fail with an error.
 - A training median fills each missing number before scaling. A training mode fills each missing category before one-hot encoding. Unknown categories set all indicators for that field to zero.
 - Always supply every feature name. Use Python `None` or JSON `null` for missing feature values. Use strings for categories and finite numbers for numeric values. GET /schema reports the task, feature names, category columns, null support and class labels. The native pipeline takes rows in CSV feature order with missing entries represented by `None`.
-- Ordinary training still writes `forge-linear-v2` snapshots. Original CV and `auto` choices retain `forge-tabular-v3`. The four new model choices write `forge-tabular-v4`, including when `auto_ensemble` selects linear or tree. Unsupervised fits write `forge-tabular-v5`. Version 0.5.0 reads v1 through v5. Earlier releases cannot read v5. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
+- Ordinary training still writes `forge-linear-v2` snapshots. Original CV and `auto` choices retain `forge-tabular-v3`. The four ensemble model choices write `forge-tabular-v4`, including when `auto_ensemble` selects linear or tree. Unsupervised fits write `forge-tabular-v5`. Forecasts use `forge-forecast-v6`. Version 0.6.0 reads v1 through v6. Older versions cannot read v6. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
 
 See [mixed classification](examples/mixed.py) and [regression with a project API](examples/regression.py).
 
@@ -292,5 +353,5 @@ Training measures holdout scores, saves a revision under `.forge/models/<name>/<
 
 - Use UTF-8 CSV with distinct printable headers and 1–256 features. The reader accepts up to 100,000 rows, 2 million input cells and at most 32 MiB. Each categorical column supports up to 256 training values. Dense output is bounded to 2,048 columns and 4 million cells per batch.
 - Default classification uses logistic regression with 2–64 string classes and at least two distinct feature vectors per class. Each side of the split has at least one group per class. Default regression uses ridge with at least four distinct vectors and at least two groups on each side. Identical vectors stay together, including repeated regression observations. Conflicting class labels and direct target copies fail validation.
-- The random split does not protect against repeated entities or temporal leakage. Assess whether it suits your data. The current release does not include cloud deployment, distributed jobs, distributed hyperparameter search or Studio.
+- The tabular random split does not protect against repeated entities or temporal leakage. Assess whether it suits your data. The current release does not include cloud deployment, distributed jobs, distributed hyperparameter search or Studio.
 - [Architecture, adapter extension and research](docs/engineering.md) · [Example IR](examples/workflows.json) · [Measured results](benchmarks/README.md) · [Release checks and backlog](docs/release.md) · [Security](SECURITY.md) · [Release history](CHANGELOG.md)
