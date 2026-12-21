@@ -72,6 +72,7 @@ h2 svg {height:20px;width:20px}
 label,.keyline {display:block;font-size:14px;font-weight:550;overflow-wrap:anywhere}
 label small {font-weight:400;color:var(--quiet);margin-left:7px;font-size:12px}
 input:not([type=range]),textarea,select {width:100%;border-radius:8px;background:var(--field);border:1px solid var(--edge);padding:10px 13px;margin-top:7px;font-size:15px;min-height:44px;min-width:0}
+textarea,select {font:inherit;color:var(--text);resize:vertical}
 input:focus,textarea:focus,select:focus {border-color:var(--line)}
 input[type=range] {appearance:none;width:100%;height:6px;margin:22px 0 12px;border:0;cursor:pointer;border-radius:10px;background:linear-gradient(to right,var(--line) var(--progress),var(--edge) var(--progress))}
 input[type=range]::-webkit-slider-thumb {appearance:none;width:16px;height:16px;background:#eeeaff;border:4px solid #8d70fc;box-shadow:0 1px 5px #19133a55;border-radius:50%}

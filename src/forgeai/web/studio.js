@@ -46,11 +46,11 @@ function button(label,action,symbol,cls="") {
   b.append(label);return b;
 }
 document.querySelectorAll("[data-icon]").forEach(n=>n.replaceWith(icon(n.dataset.icon)));
-const tasks={classification:"Classification",regression:"Regression",dimensionality_reduction:"PCA",
+const tasks={recommendation:"Recommendation",ranking:"Ranking",classification:"Classification",regression:"Regression",dimensionality_reduction:"PCA",
   clustering:"Clustering",anomaly_detection:"Anomaly detection",forecasting:"Forecasting"};
-const families={naive:"Last value",seasonal_naive:"Seasonal naive",lag_ridge:"Lagged ridge",
+const families={item_cosine:"Item cosine similarity",popularity:"Popularity",naive:"Last value",seasonal_naive:"Seasonal naive",lag_ridge:"Lagged ridge",
   logistic:"Logistic regression",ridge:"Ridge regression",pca:"PCA",kmeans:"K-Means",ensemble:"Voting ensemble"};
-const labels={mae:"Mean absolute error",rmse:"Root mean squared error",naive_mae:"Baseline MAE",
+const labels={ndcg:"NDCG",baseline_ndcg:"Popularity NDCG",hit_rate:"Hit rate",mae:"Mean absolute error",rmse:"Root mean squared error",naive_mae:"Baseline MAE",
   naive_rmse:"Baseline RMSE",r2:"R²",accuracy:"Accuracy",macro_f1:"Macro F1",refit_rows:"Refit rows",
   test_rows:"Holdout rows",train_rows:"Training rows",reconstruction_mse:"Reconstruction MSE",
   mean_squared_distance:"Mean squared distance",explained_variance_ratio:"Explained variance",
@@ -66,7 +66,7 @@ const metric = (k,v)=>v!=null&&["accuracy","anomaly_rate","explained_variance_ra
 const pretty = object=>JSON.stringify(object,null,2);
 const byId = new Map();
 const runs=[];
-let schema,info,timeSeries,active,mode="visual",token="",observer,toastTimer,busy=false;
+let schema,info,timeSeries,ranking,active,mode="visual",token="",observer,toastTimer,busy=false;
 function status(ready,text) {
   $("status").classList.toggle("ready",ready);$("status").lastElementChild.textContent=text;
 }
@@ -156,8 +156,26 @@ function makeHorizon() {
   $("fields").append(wrap,el("div","times",pair("Interval",intervalText(),"clock"),
     pair("Starts",dateLabel(stampAt(1)),"calendar"),end));
 }
+function makeRankingFields() {
+  const field=(id,label,element)=>{
+    const name=el("label","",label);name.htmlFor=id;element.id=id;
+    $("fields").append(el("div","",name,element));
+  };
+  const user=el("input");user.maxLength=128;user.required=true;user.autocomplete="off";
+  user.value=info.preview_user;
+  field("user","User ID",user);
+  const k=el("input");k.type="number";k.required=true;k.min=1;k.max=100;k.value=schema.parameters.k;
+  field("count","Number of results",k);
+  const candidates=el("textarea");candidates.rows=3;
+  candidates.placeholder="One item ID per line, or leave empty for the full catalog";
+  field("candidates","Candidate items",candidates);
+  const seen=el("select");
+  seen.append(new Option("Hide previously seen items","hide"),new Option("Include previously seen items","show"));
+  field("seen","History filter",seen);
+}
 function makeFields() {
   byId.clear();$("fields").replaceChildren();
+  if(ranking)return makeRankingFields();
   if(timeSeries)return makeHorizon();
   schema.features.forEach((key,i)=>{
     const group=el("div"),name=el("label","",key);
@@ -176,6 +194,12 @@ function makeFields() {
   if(schema.nullable)$("fields").append(el("p","hint","Blank fields use training medians or modes."));
 }
 function values() {
+  if(ranking){
+    const input={user_id:$("user").value.trim(),k:$("count").valueAsNumber,include_seen:$("seen").value==="show"};
+    const ids=$("candidates").value.split("\n").map(s=>s.trim()).filter(Boolean);
+    if(ids.length)input.candidates=ids;
+    return input;
+  }
   if(timeSeries)return {steps:Number($("steps").value)};
   return {features:Object.fromEntries(Array.from(byId,([name,input])=>[name,
     input.value.trim()===""?null:input.type==="number"?input.valueAsNumber:input.value.trim()]))};
@@ -192,7 +216,7 @@ $("reset").onclick=()=>{makeFields();$("error").textContent="";changed();};
 function metrics() {
   const m=info.metrics;
   $("metric-info").textContent=(timeSeries?"Final horizon":"Holdout")+" · "+m.test_rows+" observations";
-  const order={
+  const order=ranking?["precision","recall","hit_rate","ndcg"]:{
     forecasting:["mae","rmse","naive_mae","naive_rmse"],
     classification:["accuracy","macro_f1","train_rows","test_rows"],
     regression:["mae","rmse","r2","train_rows"],
@@ -202,7 +226,7 @@ function metrics() {
   }[schema.task];
   const symbols=["target","activity","bars","database"];
   $("metrics").replaceChildren(...order.map((k,i)=>el("div","stat",
-    el("div","tile",icon(symbols[i])),el("div","",el("div","stat-label",label(k)),el("div","value",metric(k,m[k]))))));
+    el("div","tile",icon(symbols[i])),el("div","",el("div","stat-label",label(k)+(ranking?" @ "+schema.parameters.k:"")),el("div","value",metric(k,m[k]))))));
 }
 function table(headers,rows) {
   const line=(tag,values)=>el("tr","",...values.map(v=>el(tag,"",String(v))));
@@ -287,6 +311,17 @@ function plot(container,points) {
   observer=new ResizeObserver(draw);observer.observe(container);draw();
 }
 function visualize(out,data) {
+  if(ranking){
+    const popularity=active.raw.cold_start||schema.estimator==="popularity";
+    const heading=active.raw.cold_start?"New user · Popular items":popularity?"Popular items":"Personalized ranking";
+    out.append(el("h3","",heading));
+    if(data.length){
+      out.append(tracks(data.map((row,i)=>[(i+1)+". "+row.item_id,row.score])),
+        el("p","hint",popularity?"Scores show the share of users who interacted with each item.":
+          "Scores show weighted similarity to the user’s history. Bars are relative to the top score."));
+    }else out.append(el("p","hint","No eligible items. Include previously seen items or change the candidate list."));
+    return;
+  }
   if(timeSeries) {
     const v=data.map(x=>x.prediction);
     const summary=el("div","summary");
@@ -331,16 +366,17 @@ async function run(automatic=false) {
   $("run").querySelector("span").textContent="Running…";
   try {
     const input=values(),start=performance.now();
-    const raw=await api(info.endpoint,input);
+    const endpoint=ranking&&input.candidates?"/rank":info.endpoint;
+    const raw=await api(endpoint,input);
     const ms=(performance.now()-start).toFixed(1);
-    active={input,raw,data:timeSeries?raw.forecast:raw.prediction,ms,
+    active={input,raw,endpoint,data:ranking?raw.items:timeSeries?raw.forecast:raw.prediction,ms,
       status:automatic?"Initial run":"Completed",time:new Date().toLocaleTimeString()};
     runs.unshift(active);if(runs.length>50)runs.pop();
     render();historyView();
     if(!automatic&&matchMedia("(max-width:780px)").matches)$("output-title").closest(".card").scrollIntoView({block:"start"});
   } catch(e) {$("error").textContent=e.message;}
   finally {
-    busy=false;$("run").disabled=false;$("run").querySelector("span").textContent=timeSeries?"Run forecast":"Run prediction";
+    busy=false;$("run").disabled=false;$("run").querySelector("span").textContent=ranking?"Rank items":timeSeries?"Run forecast":"Run prediction";
     for(const id of ["copy","export","code"])$(id).disabled=!active;
   }
 }
@@ -355,11 +391,15 @@ function historyView() {
   $("entries").replaceChildren();
   if(!runs.length)$("entries").append(el("p","hint","No recorded runs."));
   for(const item of runs){
-    const text=timeSeries?item.data.length+(item.data.length===1?" step · ":" steps · ")+dateLabel(item.data[0].timestamp):
+    const text=ranking?item.input.user_id+" · "+item.data.length+" results":timeSeries?item.data.length+(item.data.length===1?" step · ":" steps · ")+dateLabel(item.data[0].timestamp):
       typeof item.data==="object"?JSON.stringify(item.data):num(item.data);
     const preview=el("div","",el("strong","",text),el("div","minor",item.time+" · "+item.ms+" ms"));
     $("entries").append(el("div","row",preview,button("Restore",()=>{
-      if(timeSeries){
+      if(ranking){
+        $("user").value=item.input.user_id;$("count").value=item.input.k;
+        $("candidates").value=(item.input.candidates||[]).join("\n");
+        $("seen").value=item.input.include_seen?"show":"hide";
+      }else if(timeSeries){
         $("steps").value=item.input.steps;
         $("steps").dispatchEvent(new Event("input",{bubbles:true}));
       }else for(const [k,v] of Object.entries(item.input.features))byId.get(k).value=v??"";
@@ -372,7 +412,9 @@ function details() {
   const facts=$("facts");facts.replaceChildren();
   const entries=[["Model",info.name],["Task",tasks[schema.task]],["Estimator",families[schema.estimator]||title(schema.estimator)],
     ["Revision",info.revision],["Format",info.format]];
-  if(info.target)entries.push(["Target",info.target]);
+  if(info.target)entries.push([ranking?"Weight":"Target",info.target]);
+  if(ranking)entries.push(["Users",schema.users],["Items",schema.items],["User column",schema.user_column],
+    ["Item column",schema.item_column],["Holdout",schema.time_column||"Seeded per user"],["Evaluation k",schema.parameters.k]);
   if(timeSeries)entries.push(["Time column",schema.time_column],["Last observation",schema.last_timestamp],
     ["Interval",intervalText()],["Horizon",schema.parameters.horizon]);
   if(schema.classes?.length)entries.push(["Labels",schema.classes.join(", ")]);
@@ -410,7 +452,7 @@ $("copy").onclick=()=>copy(pretty(active.raw));
 $("code").onclick=()=>{
   const auth=token?'headers["Authorization"] = "Bearer " + os.environ["FORGE_TOKEN"]\n':"";
   const script='import json\n'+(token?'import os\n':'')+'from urllib.request import Request, urlopen\n\n'+
-    'url = '+JSON.stringify(location.origin+info.endpoint)+'\n'+
+    'url = '+JSON.stringify(location.origin+active.endpoint)+'\n'+
     'payload = '+JSON.stringify(JSON.stringify(active.input))+'.encode("utf-8")\n'+
     'headers = {"Content-Type": "application/json"}\n'+auth+
     'with urlopen(Request(url, data=payload, headers=headers)) as response:\n    print(json.load(response))';
@@ -433,6 +475,7 @@ $("export").onclick=()=>{
 async function init() {
   try {
     info=await api("/studio/model");schema=await api("/schema");
+    ranking=["recommendation","ranking"].includes(schema.task);
     timeSeries=schema.task==="forecasting";
     $("loading").hidden=true;$("lock").hidden=true;$("workspace").hidden=false;
     const name=title(info.name);
@@ -440,8 +483,8 @@ async function init() {
     $("task").replaceChildren(icon(timeSeries?"chart":"box"),tasks[schema.task]);
     $("estimator").textContent=families[schema.estimator]||title(schema.estimator);
     $("revision").textContent=info.revision.slice(0,8);$("revision").title=info.revision;
-    $("input-title").textContent=timeSeries?"Forecast settings":"Model inputs";
-    $("output-title").textContent=timeSeries?"Forecast":"Prediction";
+    $("input-title").textContent=ranking?"Ranking settings":timeSeries?"Forecast settings":"Model inputs";
+    $("output-title").textContent=ranking?"Top items":timeSeries?"Forecast":"Prediction";
     const modes=[["visual",timeSeries?"Chart":"Result",timeSeries?"chart":"activity"]];
     if(timeSeries)modes.push(["table","Table","table"]);
     modes.push(["json","JSON","code"]);

@@ -1,5 +1,11 @@
 # Release history
 
+## 0.7.0 · Recommendation and ranking
+
+- Added weighted item cosine scoring, a popularity baseline, candidate filtering, seen-item controls and fallback for unknown users.
+- Added seeded per-user and global chronological evaluation with precision, recall, hit rate, NDCG, catalog coverage and cold-start counts.
+- Added v7 interaction revisions, portable inference, CLI commands, HTTP endpoints, playground inputs and standalone trainer and server exports. Older snapshot formats remain unchanged.
+
 ## 0.6.1 · Local model playground
 
 - Added `model.create_site()` for live fits and `forge site` for saved revisions across all six tasks.

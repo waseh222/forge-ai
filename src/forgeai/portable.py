@@ -217,6 +217,12 @@ def predict_unsupervised(doc, row):
 
 def validate(doc: dict) -> dict:
     try:
+        if isinstance(doc, dict) and doc.get("format") == "forge-recommend-v7":
+            if __package__:
+                from .recommendation import validate as validate_recommender
+            else:
+                from recommendation import validate as validate_recommender
+            return validate_recommender(doc)
         if isinstance(doc, dict) and doc.get("format") == "forge-forecast-v6":
             if __package__:
                 from .forecasting import validate as validate_series
@@ -350,6 +356,8 @@ def predict_ensemble(parts, row, classes):
 
 
 def predict(doc, features: dict) -> str | float | int | list[float] | dict:
+    if doc.get("format") == "forge-recommend-v7":
+        raise ValueError("Use recommend(user_id) or rank(user_id, candidates).")
     if doc.get("task") == "forecasting":
         raise ValueError("Use forecast(steps) for a time series.")
     keys = doc["features"]

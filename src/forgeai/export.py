@@ -24,6 +24,18 @@ def _emit(directory, adapter, sources, config, files):
 
 
 def export_training(directory, target, settings, model):
+    if model.get("format") == "forge-recommend-v7":
+        options = {k: v for k, v in model.items() if k not in ("state", "metrics", "dataset_sha256", "format")}
+        config = dict(options=options, byte_limit=settings.csv_limit,
+                      dataset_sha256=model["dataset_sha256"], expected_metrics=model["metrics"])
+        return _emit(directory, "sklearn", ["recommendation.py"], config, {
+            "train.py": INTERACTION_SCRIPT, "test_train.py": INTERACTION_TEST,
+            "README.md": """# Standalone item ranking
+
+Run `python test_train.py path/to/original.csv` to verify the digest and scores.
+Use `python train.py path/to/interactions.csv` to rebuild a JSON model.
+Keep the output private. It contains user IDs, item IDs and weights.
+"""})
     if model.get("task") == "forecasting":
         config = dict(target=target, time_column=model["time_column"], byte_limit=settings.csv_limit,
                       max_workers=settings.max_workers, parameters=model["parameters"],
@@ -79,6 +91,8 @@ In this directory, use Python 3.11+ and a virtual environment. Run
 Use http://127.0.0.1:8000/openapi.json for the available routes.
 POST a JSON object with name and optional description to a configured collection.
 For time series models, GET /schema and POST {"steps": 1} to /forecast.
+For interaction models, POST {"user_id": "u1", "k": 5} to /recommend or add a
+candidates array of item IDs and POST to /rank. Snapshots contain user histories.
 For other models, GET /schema and POST a features object with all listed fields to /predict.
 Use strings for categorical columns, numbers otherwise, and null for missing values when nullable.
 Unseen categories give all-zero indicators. Regression returns a number.
@@ -92,6 +106,8 @@ The model, if included, contains learned parameters. Treat the entire directory 
 """}
     if loaded:
         sources.extend(["portable.py", "search_space.py"])
+        if loaded[0].get("format") == "forge-recommend-v7":
+            sources.append("recommendation.py")
         if loaded[0].get("task") == "forecasting":
             sources.append("forecasting.py")
         files["model.json"] = json.dumps(loaded[0], sort_keys=True, allow_nan=False, indent=2)
@@ -192,6 +208,37 @@ if __name__ == "__main__":
     with TemporaryDirectory() as folder:
         app = create_app(Path(folder) / "test.sqlite3")
         print(smoke(app, config["resources"], model))
+'''
+
+
+INTERACTION_SCRIPT = '''"""Rebuild an interaction model from the saved training configuration."""
+import json
+import sys
+from pathlib import Path
+from recommendation import fit, read
+
+config = json.loads(Path(__file__).with_name("config.json").read_text(encoding="utf-8"))
+
+
+def train(path):
+    opts = config["options"]
+    data = read(path, config["byte_limit"], opts["user_column"], opts["item_column"],
+                opts["target"], opts["time_column"])
+    return fit(data, opts)[1]
+
+
+if __name__ == "__main__":
+    print(json.dumps(train(sys.argv[1]), sort_keys=True, allow_nan=False))
+'''
+
+INTERACTION_TEST = '''import sys
+from train import train, config
+
+if __name__ == "__main__":
+    doc = train(sys.argv[1])
+    if doc["dataset_sha256"] != config["dataset_sha256"] or doc["metrics"] != config["expected_metrics"]:
+        raise SystemExit("Input or ranking evaluation changed.")
+    print(doc["metrics"])
 '''
 
 

@@ -483,5 +483,74 @@
         "adapter_version": "6"
       }
     ]
+  },
+  "recommendation": {
+    "version": 1,
+    "steps": [
+      {
+        "id": "data",
+        "operation": "sklearn.read_interactions",
+        "inputs": [],
+        "contract": {
+          "name": "read_interactions",
+          "inputs": [],
+          "output": "interactions",
+          "permissions": [
+            "csv.read"
+          ]
+        },
+        "adapter_version": "6"
+      },
+      {
+        "id": "fit",
+        "operation": "sklearn.fit_recommender",
+        "inputs": [
+          "data"
+        ],
+        "contract": {
+          "name": "fit_recommender",
+          "inputs": [
+            "interactions"
+          ],
+          "output": "recommender",
+          "permissions": []
+        },
+        "adapter_version": "6"
+      },
+      {
+        "id": "model",
+        "operation": "sklearn.encode_recommender",
+        "inputs": [
+          "fit"
+        ],
+        "contract": {
+          "name": "encode_recommender",
+          "inputs": [
+            "recommender"
+          ],
+          "output": "predictor",
+          "permissions": []
+        },
+        "adapter_version": "6"
+      },
+      {
+        "id": "revision",
+        "operation": "store.save",
+        "inputs": [
+          "model"
+        ],
+        "contract": {
+          "name": "save",
+          "inputs": [
+            "predictor"
+          ],
+          "output": "revision",
+          "permissions": [
+            "model.write"
+          ]
+        },
+        "adapter_version": "6"
+      }
+    ]
   }
 }

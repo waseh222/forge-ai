@@ -1,17 +1,55 @@
-# Forge AI ∞ • 0.6.1
+# Forge AI ∞ • 0.7.0
 
 Forecast a time series, train a tabular model from a local CSV, build a SQLite API, or mount the saved model and persistent resources in one FastAPI service. The training and service recipes both export to editable Python that runs independently of Forge.
 
-Version 0.6.1 adds an interactive localhost playground for all six model tasks. Forge targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
+Version 0.7.0 adds personalized item recommendations and candidate ranking to the SDK, CLI, HTTP API and local playground. Forge targets Python 3.11+ and was tested on Windows with Python 3.11.9. Use synthetic or non-sensitive data on a trusted single-user machine. [Review local access and storage](SECURITY.md) before starting the server.
 
 ## Install from PyPI
 
 Use a fresh Python 3.11+ virtual environment.
 
 ```sh
-python -m pip install "forgeai-local[ml,api]==0.6.1"
+python -m pip install "forgeai-local[ml,api]==0.7.0"
 forge doctor
 ```
+
+## Recommend and rank items
+
+Try `python examples/recommend.py` from this repository. It reads [interactions.csv](examples/interactions.csv), prints ranked lists and opens the playground. Enter `u1` and try `orbit`, `lunar` and `fern` on separate lines.
+
+```python
+from forgeai import ML
+
+catalog = ML("examples/interactions.csv", task="recommendation", name="catalog")
+catalog.train(k=3)
+print(catalog.recommend("u1"))
+print(catalog.rank("u1", ["fern", "orbit", "lunar"], k=2))
+print(catalog.recommend("new-user"))
+print(catalog.evaluate())
+catalog.create_site()
+```
+
+Both `task="recommendation"` and `task="ranking"` fit the same item scorer. Use `recommend` for the full catalog and `rank` to restrict eligible items. Supply distinct known item IDs. Both methods return up to k dictionaries containing `item_id` and `score`. Set `include_seen=True` to retain items already in the user's history. A fully filtered list returns `[]`. The default k is 10 and the maximum is 100.
+
+**Input.** Supply one positive interaction per unique user–item pair. The UTF-8 CSV must contain exactly the configured columns. IDs are printable strings of 1–128 characters without surrounding whitespace. Preserve leading zeroes. Use pseudonyms and keep saved histories private. An optional target is a positive strength from 0.000001 to 1000000. Omit it for unit weights. Larger weights indicate stronger positive feedback. For custom columns use
+
+```python
+catalog = ML("events.csv", task="ranking", user_column="customer", item_column="product",
+             target="strength", time_column="when").train(model="item_cosine", k=5)
+```
+
+**Scores.** The default score is the weighted mean cosine similarity between a candidate and the user's past items. A new user gets the fraction of training users who interacted with each item. Use `model="popularity"` for that baseline for everyone. Scores are rounded to 12 decimals, then ties favor more users and finally ascending item ID. Scores can be zero and do not estimate purchase probability.
+
+**Evaluation.** Supply ISO dates or whole-second timestamps in one consistent format with an optional trailing Z. A global chronological cutoff keeps ties together in the holdout. Without timestamps the seeded split holds out a fraction per user and retains at least one interaction per user. Singletons stay in training. Only earlier training items are candidates during temporal evaluation. Unseen items count as misses. After evaluation, serving uses all interactions. Precision divides by k even for short lists. Recall, hit rate and normalized discounted cumulative gain (NDCG) use binary relevance and macro-average over evaluated users. Catalog coverage measures the fraction of training items recommended. See [evaluation and timings](benchmarks/README.md).
+
+```sh
+forge train examples/interactions.csv --task recommendation --name catalog --k 3
+forge recommend --model catalog --user u1 --k 2
+forge rank --model catalog --user u1 --candidate orbit --candidate fern
+forge site --model catalog
+```
+
+The HTTP API accepts `POST /recommend` with `{"user_id":"u1","k":3}`. Add `"candidates":["orbit","fern"]` for `POST /rank`. Both accept `include_seen` and return `items` and `cold_start`. Use `/schema` for column names, counts and defaults. Use the usual revision, CRUD, trainer and service export options. Each v7 snapshot holds at most 12,000 pairs, 2,000 users, 1,000 items and 100 items per user within the existing 4 MiB artifact cap. Use fixed models for this task. General learning-to-rank, negative feedback, repeated events, CV and tuning for interaction data are outside this release.
 
 ## Try the local model playground
 
@@ -60,7 +98,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -m forgeai serve --name ProjectManager --crud projects --model trained_model
 ```
 
-The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.6.1-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
+The constraints capture the tested Windows Python 3.11 environment. Omit `-c requirements-windows-py311.txt` to resolve compatible versions on another platform. To install the companion wheel instead, replace `".[ml,api,dev]"` with `"..\forgeai_local-0.7.0-py3-none-any.whl[ml,api,dev]"` if the wheel is next to this directory. The `ml` and `api` extras can be installed independently. The `dev` extra supplies pytest and psutil.
 
 With the service running, open another PowerShell window.
 
@@ -302,7 +340,7 @@ The regression response contains a numeric `prediction`. Evaluation returns MAE 
 - Empty CSV fields and the case-insensitive markers `?`, `NA`, `N/A`, `NaN`, `null` indicate missing values. These tokens are reserved. Missing targets and features entirely absent from training fail with an error.
 - A training median fills each missing number before scaling. A training mode fills each missing category before one-hot encoding. Unknown categories set all indicators for that field to zero.
 - Always supply every feature name. Use Python `None` or JSON `null` for missing feature values. Use strings for categories and finite numbers for numeric values. GET /schema reports the task, feature names, category columns, null support and class labels. The native pipeline takes rows in CSV feature order with missing entries represented by `None`.
-- Ordinary training still writes `forge-linear-v2` snapshots. Original CV and `auto` choices retain `forge-tabular-v3`. The four ensemble model choices write `forge-tabular-v4`, including when `auto_ensemble` selects linear or tree. Unsupervised fits write `forge-tabular-v5`. Forecasts use `forge-forecast-v6`. Version 0.6.0 reads v1 through v6. Older versions cannot read v6. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
+- Ordinary training still writes `forge-linear-v2` snapshots. Original CV and `auto` choices retain `forge-tabular-v3`. The four ensemble model choices write `forge-tabular-v4`, including when `auto_ensemble` selects linear or tree. Unsupervised fits write `forge-tabular-v5`. Forecasts use `forge-forecast-v6`. Recommendation and ranking write `forge-recommend-v7`. Version 0.7.0 reads v1 through v7. Older versions cannot read v6. Version 0.1.0 snapshots still load, serve and export with their original numeric-only inputs. They lack imputation statistics. Retraining makes a new revision. The original remains available by digest. Version 0.1.0 cannot load v2 snapshots.
 
 See [mixed classification](examples/mixed.py) and [regression with a project API](examples/regression.py).
 

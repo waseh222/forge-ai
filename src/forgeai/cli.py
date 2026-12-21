@@ -8,6 +8,7 @@ from pathlib import Path
 from . import API, ML, Settings, __version__
 from .adapters import builtins
 from .store import load
+from . import recommendation
 from .forecasting import FAMILIES, forecast
 from .search_space import EXTENDED, UNSUPERVISED
 
@@ -28,8 +29,10 @@ def parse(argv):
     train = argparse.ArgumentParser(add_help=False)
     train.add_argument("csv", type=Path)
     train.add_argument("--target", help="Required for classification, regression and forecasting. Omit for target-free tasks.")
-    train.add_argument("--task", choices=["classification", "regression", "forecasting", *UNSUPERVISED], default="classification")
-    train.add_argument("--time-column", help="ISO date or timestamp column for forecasting")
+    train.add_argument("--task", choices=["classification", "regression", "forecasting", *recommendation.TASKS, *UNSUPERVISED], default="classification")
+    train.add_argument("--user-column")
+    train.add_argument("--item-column")
+    train.add_argument("--time-column", help="ISO date or timestamp for forecasting or interaction holdout")
     train.add_argument("--horizon", type=int, help="Forecast and validation window in observations")
     train.add_argument("--lags", type=int, help="Number of previous observations for lag_ridge")
     train.add_argument("--season-length", type=int, help="Observations per recurring cycle")
@@ -38,7 +41,7 @@ def parse(argv):
     train.add_argument("--name", default="trained_model")
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--cv", type=int, help="2–10 development folds, 3 by default during search")
-    train.add_argument("--model", choices=["default", "auto", "logistic", "ridge", "tree", *EXTENDED, *UNSUPERVISED.values(), *FAMILIES],
+    train.add_argument("--model", choices=["default", "auto", "logistic", "ridge", "tree", *EXTENDED, *UNSUPERVISED.values(), *FAMILIES, *recommendation.MODELS],
                        default="default", help="auto compares linear and tree, auto_ensemble compares all five families")
     train.add_argument("--tune", action="store_true", help="Try multiple parameter values")
     train.add_argument("--max-trials", type=int, default=6, help="Candidate cap, 1–12")
@@ -46,6 +49,16 @@ def parse(argv):
     train.add_argument("--grid", type=grid_json, help='Override values, e.g. {"ridge":[0.1,1,5]}')
     sub.add_parser("cross-validate", parents=[train], help="Score folds without publishing a model")
     train = sub.add_parser("train", parents=[train], help="Train, score and save a local model")
+    train.add_argument("--k", type=int, help="Recommendation evaluation and default result count")
+    for command in ("recommend", "rank"):
+        rec = sub.add_parser(command, help="Rank items for one user")
+        rec.add_argument("--model", default="trained_model")
+        rec.add_argument("--revision")
+        rec.add_argument("--user", required=True)
+        rec.add_argument("--k", type=int)
+        rec.add_argument("--include-seen", action="store_true")
+        if command == "rank":
+            rec.add_argument("--candidate", required=True, action="append")
     train.add_argument("--n-clusters", type=int, help="K-Means cluster count, 2–64")
     train.add_argument("--n-components", type=int, help="PCA dimensions, 1–64")
     train.add_argument("--contamination", type=float, help="Isolation Forest training fraction, (0, 0.5]")
@@ -84,7 +97,8 @@ def main(argv=None) -> int:
             return int(any(result.values()))
         if a.command in ("train", "cross-validate"):
             model = ML(a.csv, a.target, settings=settings, name=a.name, task=a.task,
-                       categorical=a.categorical, time_column=a.time_column)
+                       categorical=a.categorical, time_column=a.time_column,
+                       user_column=a.user_column, item_column=a.item_column)
             options = dict(model=a.model, tune=a.tune, scoring=a.scoring, max_trials=a.max_trials, grid=a.grid,
                            horizon=a.horizon, lags=a.lags, season_length=a.season_length)
             if a.cv is not None:
@@ -93,19 +107,26 @@ def main(argv=None) -> int:
                 print(json.dumps(model.cross_validate(**options), indent=2, allow_nan=False))
                 return 0
             model.train(**options, n_clusters=a.n_clusters, n_components=a.n_components,
-                        contamination=a.contamination)
+                        contamination=a.contamination, k=a.k)
             result = dict(task=model.task, metrics=model.evaluate(), revision=model.revision, trace=model.runtime.trace)
             if model.selection is not None:
                 result["selection"] = model.selection
             if a.task == "forecasting":
                 result.update(estimator=model.selection["best_model"], parameters=model.parameters,
                               forecast=model.forecast())
+            elif a.task in recommendation.TASKS:
+                result.update(estimator=model.native.estimator, parameters=model.parameters)
             elif a.task in UNSUPERVISED:
                 result.update(estimator=UNSUPERVISED[a.task], parameters=model.parameters)
             else:
                 result["importance"] = model.importance_report
             if a.export:
                 result["export"] = str(model.export_code(directory=a.export))
+        elif a.command in ("recommend", "rank"):
+            doc, revision = load(settings.root, a.model, a.revision)
+            items = recommendation.query(doc, a.user, a.k, candidates=getattr(a, "candidate", None),
+                                         include_seen=a.include_seen)
+            result = dict(revision=revision, items=items)
         elif a.command == "site":
             from .site import launch
             doc, revision = load(settings.root, a.model, a.revision)
@@ -116,7 +137,7 @@ def main(argv=None) -> int:
             result = dict(revision=revision, forecast=forecast(doc, a.steps))
         elif a.command == "inspect":
             doc, revision = load(settings.root, a.model, a.revision)
-            if doc.get("task") == "forecasting":
+            if doc.get("task") in ("forecasting", *recommendation.TASKS):
                 result = {k: v for k, v in doc.items() if k != "state"}
                 print(json.dumps(dict(result, revision=revision), indent=2, allow_nan=False))
                 return 0

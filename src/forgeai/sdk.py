@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Self
 
-from . import forecasting
+from . import forecasting, recommendation
 from .adapters import builtins
 from .config import Settings, configure, current, identifier
 from .engine import Runtime, Step, Workflow
@@ -18,6 +18,14 @@ TRAIN = Workflow((
     Step("metrics", "sklearn.evaluate", ("fit",)),
     Step("model", "sklearn.encode", ("data", "fit", "metrics")),
     Step("revision", "store.save", ("model",)),
+))
+
+
+RECOMMEND = Workflow((
+    Step("data", "sklearn.read_interactions"),
+    Step("fit", "sklearn.fit_recommender", ("data",)),
+    Step("model", "sklearn.encode_recommender", ("fit",)),
+    TRAIN.steps[4],
 ))
 
 
@@ -65,18 +73,27 @@ class ML:
 
     def __init__(self, path: str | Path, target: str | None = None, *, name: str = "trained_model",
                  settings: Settings | None = None, task: str = "classification",
-                 categorical: list[str] | tuple[str, ...] = (), time_column: str | None = None):
-        if task != "forecasting" and time_column is not None:
+                 categorical: list[str] | tuple[str, ...] = (), time_column: str | None = None,
+                 user_column: str | None = None, item_column: str | None = None):
+        self.user_column = "user_id" if user_column is None else user_column
+        self.item_column = "item_id" if item_column is None else item_column
+        if task not in recommendation.TASKS and (user_column is not None or item_column is not None):
+            raise ValueError("User and item columns require recommendation or ranking.")
+        if task not in recommendation.TASKS and task != "forecasting" and time_column is not None:
             raise ValueError("time_column requires task='forecasting'.")
         self.time_column = time_column
-        if task == "forecasting":
+        if task in recommendation.TASKS:
+            recommendation.columns(self.user_column, self.item_column, target, time_column)
+            if categorical:
+                raise ValueError("Interaction IDs are already text. Omit categorical overrides.")
+        elif task == "forecasting":
             if not target or not time_column or categorical:
                 raise ValueError("Forecasting requires time_column, target and no categorical overrides.")
         elif task in UNSUPERVISED:
             if target is not None:
                 raise ValueError("Omit target and supply only features for this task.")
         elif task not in ("classification", "regression"):
-            raise ValueError(f"Choose a task from classification, regression, forecasting or {tuple(UNSUPERVISED)}.")
+            raise ValueError(f"Choose a task from classification, regression, forecasting, recommendation, ranking or {tuple(UNSUPERVISED)}.")
         elif target is None:
             raise ValueError("A target is required for classification and regression.")
         if not isinstance(categorical, (tuple, list)):
@@ -93,7 +110,7 @@ class ML:
         self._native = None
 
     def _search(self, workflow, cv, model, tune, scoring, max_trials, grid):
-        if self.task in UNSUPERVISED:
+        if self.task in UNSUPERVISED or self.task in recommendation.TASKS:
             raise ValueError("Cross-validation and model search require a supervised task.")
         options, _ = plan(self.task, cv=cv, model=model, tune=tune, scoring=scoring,
                           max_trials=max_trials, grid=grid)
@@ -129,9 +146,27 @@ class ML:
               scoring: str | None = None, max_trials: int = 6, grid: dict | None = None,
               n_clusters: int | None = None, n_components: int | None = None,
               contamination: float | None = None, horizon: int | None = None,
-              lags: int | None = None, season_length: int | None = None) -> Self:
+              lags: int | None = None, season_length: int | None = None, k: int | None = None) -> Self:
         """Fit one model or opt into supervised cross-validation and search."""
-        if self.task == "forecasting":
+        if self.task in recommendation.TASKS:
+            if (any(v is not None for v in (cv, scoring, grid, n_clusters, n_components, contamination,
+                                            horizon, lags, season_length)) or tune is not False
+                    or type(max_trials) is not int or max_trials != 6):
+                raise ValueError("Use only model and k for recommendation and ranking.")
+            estimator = "item_cosine" if model == "default" else model
+            if estimator not in recommendation.MODELS:
+                raise ValueError("Choose item_cosine or popularity.")
+            cutoff = 10 if k is None else k
+            recommendation.check_k(cutoff)
+            options = dict(task=self.task, estimator=estimator, user_column=self.user_column,
+                           item_column=self.item_column, target=self.target, time_column=self.time_column,
+                           seed=self.settings.seed, test_size=self.settings.test_size, parameters={"k": cutoff})
+            ctx = SearchContext(self.path, self.target, self.task, (), self.settings, self.name, options)
+            result = self.runtime.run(RECOMMEND, ctx)
+            self.workflow = RECOMMEND
+        elif k is not None:
+            raise ValueError("k requires recommendation or ranking.")
+        elif self.task == "forecasting":
             if any(v is not None for v in (n_clusters, n_components, contamination)):
                 raise ValueError("Unsupervised parameters cannot be used with forecasting.")
             result = self._series(FORECAST, model, horizon, lags, season_length, cv, scoring, tune, grid, max_trials)
@@ -188,7 +223,7 @@ class ML:
     def importance_report(self) -> dict:
         """Method and per-column normalized scores for the most recent successful fit."""
         doc = self._trained()
-        if self.task in UNSUPERVISED or self.task == "forecasting":
+        if self.task not in ("classification", "regression"):
             raise ValueError("Feature importance requires classification or regression.")
         if "importance" in doc:
             return deepcopy(doc["importance"])
@@ -198,7 +233,7 @@ class ML:
     def feature_importance(self, method: str = "native", *, repeats: int = 5) -> dict[str, float]:
         """Rank original columns using fitted parameters or held-out permutation scores."""
         doc = self._trained()
-        if self.task in UNSUPERVISED or self.task == "forecasting":
+        if self.task not in ("classification", "regression"):
             raise ValueError("Feature importance requires classification or regression.")
         from . import training
         if method == "native":
@@ -223,6 +258,17 @@ class ML:
         if self.task != "anomaly_detection":
             raise ValueError("anomaly_score requires an anomaly_detection model.")
         return self.predict(features)["score"]
+
+    def recommend(self, user_id: str, k: int | None = None, *, include_seen: bool = False) -> list[dict]:
+        """Suggest up to k items. Unknown users receive the popularity ranking."""
+        return recommendation.query(self._trained(), user_id, k, include_seen=include_seen)
+
+    def rank(self, user_id: str, candidates: list[str], k: int | None = None, *,
+             include_seen: bool = False) -> list[dict]:
+        """Score and order a supplied list of catalog items."""
+        if candidates is None:
+            raise ValueError("Provide candidate item IDs.")
+        return recommendation.query(self._trained(), user_id, k, candidates=candidates, include_seen=include_seen)
 
     def forecast(self, steps: int | None = None) -> list[dict]:
         """Issue dated predictions after the last observed timestamp."""

@@ -25,6 +25,17 @@ class Stored(Record):
     id: int
 
 
+class RecommendationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    user_id: str
+    k: int | None = None
+    include_seen: bool = False
+
+
+class RankingRequest(RecommendationRequest):
+    candidates: list[str] = Field(min_length=1, max_length=1000)
+
+
 class ForecastRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     steps: StrictInt | None = None
@@ -97,7 +108,7 @@ def build_service(title, resources, database, model=None, predict=None, *, site_
     if token is not None and (len(token) < 24 or not token.isascii() or not token.isprintable()
                               or any(c.isspace() for c in token)):
         raise ValueError("Set FORGE_TOKEN to at least 24 visible ASCII characters without spaces.")
-    app = FastAPI(title=title, version="0.6.1", docs_url=None, redoc_url=None)
+    app = FastAPI(title=title, version="0.7.0", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
     @app.exception_handler(RequestValidationError)
@@ -140,6 +151,9 @@ def build_service(title, resources, database, model=None, predict=None, *, site_
     def health():
         return {"status": "ok"}
 
+    ranking = model is not None and model.get("format") == "forge-recommend-v7"
+    if ranking and {"rank", "recommend"}.intersection(resources):
+        raise ValueError("Choose another collection name. This model uses /rank and /recommend.")
     if model and model.get("task") == "forecasting" and "forecast" in resources:
         raise ValueError("Choose a different resource name. This model uses /forecast.")
     if resources:
@@ -152,7 +166,36 @@ def build_service(title, resources, database, model=None, predict=None, *, site_
         for resource in resources:
             app.include_router(resource_router(resource, database))
 
-    if model is not None and model.get("task") == "forecasting":
+    if ranking:
+        if __package__:
+            from .recommendation import Index
+        else:
+            from recommendation import Index
+        index = Index(model["state"], model["estimator"])
+
+        @app.get("/schema")
+        def interaction_schema():
+            return {**{k: model[k] for k in ("task", "estimator", "parameters", "user_column",
+                                              "item_column", "target", "time_column")},
+                    "users": len(index.rows), "items": len(index.items)}
+
+        def ranked(request, candidates):
+            k = model["parameters"]["k"] if request.k is None else request.k
+            try:
+                items = index.rank(request.user_id, candidates, k, request.include_seen)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return {"items": items, "cold_start": request.user_id not in index.rows}
+
+        @app.post("/recommend")
+        def recommend(request: RecommendationRequest):
+            return ranked(request, None)
+
+        @app.post("/rank")
+        def rank(request: RankingRequest):
+            return ranked(request, request.candidates)
+
+    elif model is not None and model.get("task") == "forecasting":
         if __package__:
             from .forecasting import forecast
         else:
@@ -234,7 +277,16 @@ def smoke(app, resources, model):
                 raise RuntimeError("Update was not persisted.")
             expect(client.delete(item), 204)
             expect(client.get(item), 404)
-        if model and model.get("task") == "forecasting":
+        if model and model.get("format") == "forge-recommend-v7":
+            expect(client.get("/schema"), 200)
+            user = next(iter(model["state"]))
+            payload = dict(user_id=user, k=1, include_seen=True)
+            items = expect(client.post("/recommend", json=payload), 200).json()["items"]
+            payload["candidates"] = [items[0]["item_id"]]
+            if expect(client.post("/rank", json=payload), 200).json()["items"] != items:
+                raise RuntimeError("Inconsistent item scores.")
+            expect(client.post("/rank", json={}), 422)
+        elif model and model.get("task") == "forecasting":
             meta = expect(client.get("/schema"), 200).json()
             points = expect(client.post("/forecast", json={}), 200).json()["forecast"]
             if (meta["last_timestamp"] != model["last_timestamp"]

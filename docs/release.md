@@ -1,24 +1,16 @@
-# Release verification • 0.6.0
+# Forge AI ∞ 0.7.0 release checks
 
-The installed Python wheel passed **201 tests in 116.57 seconds** on Windows with Python 3.11.9. The [test log](test-results.txt) includes all 167 existing tests and 34 new forecasting checks. The offline wheel build and test used the workspace environment with the tested constraints. The CLI reported 0.6.0 and all dependency checks passed. HTTP tests used Windows loopback sockets.
+This release implements recommendation and ranking from the Forge ML roadmap. Start with the [SDK and CLI guide](../README.md) and [example script](../examples/recommend.py). The [architecture notes](engineering.md) explain scoring and data splitting.
 
-## Acceptance checks
+## Acceptance evidence
 
-| Requirement | Verification |
-|---|---|
-| Preserve temporal order | [Forecast tests](../tests/test_forecast.py) reject gaps, duplicate timestamps, missing targets, unsorted data, mixed time formats, invalid horizons and mismatched options. A leap-year fixture checks date rollover. |
-| Prevent future leakage | Replacing the last seven values leaves all selection scores unchanged, changes the final holdout error and changes the full-history forecast. The read-only backtest writes no snapshot. |
-| Keep results reproducible | Tests verify deterministic tie order, prior revision access, malformed snapshots, failed retraining and full rollout parity with an independent lagged ridge implementation. |
-| Serve and export | [Integration checks](../tests/test_forecast_services.py) cover all four fixed families, selection, the CLI, real loopback HTTP, token checks, malformed requests, SQLite, independent retraining and prediction with Forge, NumPy and sklearn imports blocked. |
-| Keep existing models usable | The four older benchmark suites reproduce 35 earlier snapshot digests, including supervised and unsupervised workflows. The [previous release](v0.5.0-release.md) describes the original checks. |
-| Compare with other implementations | The [benchmark report](../benchmarks/README.md) includes 15 runs over three series, all fixed rules and automated comparison. An independent implementation agrees on all 190 forecast timestamps and values and 72 fold scores. |
+- The installed wheel passed [233 tests](test-results.txt) on Windows Python 3.11.9, including [22 new checks](../tests/test_recommendation.py). The existing site checks and [forecasting release](v0.6.0-release.md) remain available.
+- Tests cover hand-calculated weighted scores, seen-item filtering, unknown users, duplicate rejection, invalid options, ordering, malformed states, API route collisions, saved revisions and independent trainer and server execution.
+- The time-based test keeps all events at the cutoff on the holdout side. Changing future strengths affects the final revision while preserving evaluation scores. Items available only in the holdout count as misses.
+- Headless Chrome exercised recommendation, ranking and all six previous model tasks. Checks included 320 and 390 pixel widths, desktop layout, candidate filtering, the history filter, invalid input, restored results, exports and generated Python requests.
+- The [benchmark report](../benchmarks/README.md) records quality, latency, reference parity and the compatibility comparison against 50 earlier runs.
+- No new runtime dependency. For the local browser use the api extra with ml. See the [version constraints](../requirements-windows-py311.txt) and [privacy limits](../SECURITY.md).
 
-## Reproduction and limits
+## Limits and backlog
 
-The three companion demos use the same weekly, hourly and random-walk CSVs as the benchmark. Each standalone trainer checks the input digest, selected estimator and evaluation. Each server includes the fitted revision and supports project CRUD, schema inspection and the forecast endpoint. The release checksum file covers the wheel, source distribution and both ZIP archives.
-
-Use a trusted machine. Saved states contain recent target observations. Read the [security notes](../SECURITY.md) before using private data. The release supports one fixed-interval series at a time. Evaluate business data independently, particularly when events are rare, calendars are irregular or the series has recently changed. The benchmark does not measure large workloads, simultaneous users or accuracy across different forecasting domains.
-
-## Next checks
-
-Test multiple series and calendar-aware sampling, assess interval coverage on independent evaluation windows, and verify packaging and numerical tolerances across other supported Python versions and operating systems.
+Use bounded, positive user–item interactions. No negative labels, online updates, item metadata or general query-feature ranking are supported. The runtime stores a full interaction index. Each user can have up to 100 distinct items. Protect every snapshot and server export. Evaluate larger catalogs, compare ranking on independent real interaction logs with permission, and test additional OS and Python combinations before making broader claims.

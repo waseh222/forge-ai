@@ -37,11 +37,19 @@ def build_site(name, document, revision, *, importance=None, target=None):
         defaults = document.get("fill")
         if defaults is None and fields:
             defaults = dict(zip(fields, document["mean"], strict=True))
-        return dict(name=name, revision=revision, metrics=document["metrics"],
+        preview = None
+        if task in ("recommendation", "ranking"):
+            preview = "new-user"
+            suffix = 0
+            while preview in document["state"]:
+                suffix += 1
+                preview = f"new-user-{suffix}"
+        return dict(name=name, revision=revision, metrics=document["metrics"], preview_user=preview,
                     target=document.get("target", target), categories=document.get("categories", {}),
                     defaults=defaults, selection=document.get("selection"),
                     importance=document.get("importance", importance), format=document["format"],
-                    endpoint="/forecast" if task == "forecasting" else "/predict")
+                    endpoint={"forecasting": "/forecast", "ranking": "/recommend",
+                              "recommendation": "/recommend"}.get(task, "/predict"))
     return app
 
 
